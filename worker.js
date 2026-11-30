@@ -187,9 +187,12 @@ async function getAlerts(lat, lon) {
   let failedDocuments = 0;
   let rateLimited = false;
 
-  // Dos descargas simultáneas como máximo: evita ráfagas contra el servidor del SMN.
-  for (let i = 0; i < urls.length; i += 2) {
-    const batch = await Promise.all(urls.slice(i, i + 2).map(async url => {
+  // Lotes limitados: evita procesar cientos de documentos en serie.
+  // El índice puede contener más de 200 XML; dos por vez prolongaba demasiado
+  // la consulta interactiva y podía dejar la pantalla esperando varios minutos.
+  const batchSize = 12;
+  for (let i = 0; i < urls.length; i += batchSize) {
+    const batch = await Promise.all(urls.slice(i, i + batchSize).map(async url => {
       attemptedDocuments++;
       try {
         const r = await fetch(url, {
