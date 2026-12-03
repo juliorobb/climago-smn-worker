@@ -1,10 +1,10 @@
-name: Prepare ClimaGo Worker deployment (safe check)
+name: Deploy ClimaGo Worker Preview (manual)
 
 on:
   workflow_dispatch:
     inputs:
-      confirm_check:
-        description: "Confirmo ejecutar pruebas y simulación, sin publicar el Worker"
+      confirm_preview:
+        description: "Confirmo publicar una Preview aislada, sin desplegar producción"
         required: true
         type: boolean
         default: false
@@ -13,12 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: climago-worker-deploy-check
+  group: climago-worker-preview
   cancel-in-progress: false
 
 jobs:
-  validate:
-    if: inputs.confirm_check == true
+  preview:
+    if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout integration branch
@@ -37,5 +37,8 @@ jobs:
       - name: Validate Worker
         run: npm run check
 
-      - name: Simulate deployment without publishing
-        run: npx wrangler deploy --dry-run
+      - name: Deploy isolated Cloudflare Preview
+        run: npx wrangler preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
