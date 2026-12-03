@@ -1,6 +1,9 @@
 name: Deploy ClimaGo Worker Automation Test
 
 on:
+  push:
+    branches:
+      - integration/automation-test-worker-2026-12-03
   workflow_dispatch:
     inputs:
       confirm_automation_test:
