@@ -11,6 +11,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_e2e_test:
+        description: "Ejecutar la prueba E2E aislada y enviar una alerta simulada al teléfono registrado"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,8 +49,11 @@ jobs:
         shell: bash
         run: |
           node --input-type=module <<'NODE'
-          import { generateKeyPairSync } from 'node:crypto';
+          import { generateKeyPairSync, randomBytes } from 'node:crypto';
           import { appendFileSync } from 'node:fs';
+          const testSecret = randomBytes(32).toString('hex');
+          console.log('::add-mask::' + testSecret);
+          appendFileSync(process.env.GITHUB_ENV, 'AUTOMATION_TEST_SECRET=' + testSecret + '\n');
           const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
           const jwk = privateKey.export({ format: 'jwk' });
           const publicKey = Buffer.concat([
@@ -76,3 +84,19 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Store isolated E2E test secret
+        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        run: printf '%s' "$AUTOMATION_TEST_SECRET" | npx wrangler secret put AUTOMATION_TEST_SECRET --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Send isolated CAP alert through the real Push pipeline
+        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        run: |
+          curl --fail-with-body --silent --show-error \
+            -X POST "https://climago-smn-automation-test.juliorobbles01.workers.dev/?resource=alert-e2e-test" \
+            -H "X-Automation-Test-Token: $AUTOMATION_TEST_SECRET" \
+            -H "Content-Type: application/json" \
+            --data '{}'
