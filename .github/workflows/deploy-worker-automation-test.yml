@@ -1,0 +1,63 @@
+name: Deploy ClimaGo Worker Automation Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_automation_test:
+        description: "Confirmo desplegar únicamente el Worker independiente de pruebas automáticas"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: climago-worker-automation-test
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/integration/automation-test-worker-2026-12-03' && inputs.confirm_automation_test == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout automation test branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/automation-test-worker-2026-12-03
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Validate Worker
+        run: npm run check
+
+      - name: Deploy isolated Worker and create dedicated VAPID keys
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { generateKeyPairSync } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+          const jwk = privateKey.export({ format: 'jwk' });
+          const publicKey = Buffer.concat([
+            Buffer.from([4]),
+            Buffer.from(jwk.x, 'base64url'),
+            Buffer.from(jwk.y, 'base64url')
+          ]).toString('base64url');
+          const privateKeyRaw = Buffer.from(jwk.d, 'base64url').toString('base64url');
+          console.log('::add-mask::' + privateKeyRaw);
+          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PUBLIC_KEY=' + publicKey + '\n');
+          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PRIVATE_KEY=' + privateKeyRaw + '\n');
+          NODE
+          npx wrangler deploy --config wrangler.automation-test.toml
+          printf '%s' "$VAPID_SERVER_PUBLIC_KEY" | npx wrangler secret put VAPID_SERVER_PUBLIC_KEY --config wrangler.automation-test.toml
+          printf '%s' "$VAPID_SERVER_PRIVATE_KEY" | npx wrangler secret put VAPID_SERVER_PRIVATE_KEY --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
