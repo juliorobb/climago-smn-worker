@@ -45,42 +45,20 @@ jobs:
       - name: Validate Worker
         run: npm run check
 
-      - name: Generate dedicated VAPID key pair
+      - name: Generate isolated E2E authorization secret
+        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
         shell: bash
         run: |
           node --input-type=module <<'NODE'
-          import { generateKeyPairSync, randomBytes } from 'node:crypto';
+          import { randomBytes } from 'node:crypto';
           import { appendFileSync } from 'node:fs';
           const testSecret = randomBytes(32).toString('hex');
           console.log('::add-mask::' + testSecret);
           appendFileSync(process.env.GITHUB_ENV, 'AUTOMATION_TEST_SECRET=' + testSecret + '\n');
-          const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-          const jwk = privateKey.export({ format: 'jwk' });
-          const publicKey = Buffer.concat([
-            Buffer.from([4]),
-            Buffer.from(jwk.x, 'base64url'),
-            Buffer.from(jwk.y, 'base64url')
-          ]).toString('base64url');
-          const privateKeyRaw = Buffer.from(jwk.d, 'base64url').toString('base64url');
-          console.log('::add-mask::' + privateKeyRaw);
-          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PUBLIC_KEY=' + publicKey + '\n');
-          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PRIVATE_KEY=' + privateKeyRaw + '\n');
           NODE
 
       - name: Deploy isolated Worker with its dedicated Cron
         run: npx wrangler deploy --config wrangler.automation-test.toml
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Store dedicated VAPID public key
-        run: printf '%s' "$VAPID_SERVER_PUBLIC_KEY" | npx wrangler secret put VAPID_SERVER_PUBLIC_KEY --config wrangler.automation-test.toml
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Store dedicated VAPID private key
-        run: printf '%s' "$VAPID_SERVER_PRIVATE_KEY" | npx wrangler secret put VAPID_SERVER_PRIVATE_KEY --config wrangler.automation-test.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
