@@ -125,3 +125,20 @@ test('CAP Cancel removes the referenced alert from the active set', () => {
   };
   assert.deepEqual(currentCapAlerts([previous, cancel], NOW), []);
 });
+
+test('la fixture CAP E2E selecciona Córdoba y supera los filtros de Push', () => {
+  const now = new Date().toISOString();
+  const later = new Date(Date.now() + 3600000).toISOString();
+  const xml = '<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">' +
+    '<identifier>climago-e2e-unit</identifier><sender>climago-test</sender>' +
+    '<sent>' + now + '</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope>' +
+    '<info><event>Prueba técnica</event><headline>PRUEBA TÉCNICA · ClimaGo</headline>' +
+    '<description>Aviso simulado, no oficial.</description><severity>Severe</severity>' +
+    '<urgency>Immediate</urgency><certainty>Likely</certainty><effective>' + now + '</effective>' +
+    '<expires>' + later + '</expires><parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>' +
+    '<area><areaDesc>Zona de prueba</areaDesc><circle>-31.42,-64.18 100</circle></area></info></alert>';
+  const [alert] = parseCap(xml, -31.42, -64.18);
+  assert.equal(alert.affectsLocation, true);
+  assert.equal(getAlertLevel(alert), 'naranja');
+  assert.equal(isRelevantForPush(alert), true);
+});
