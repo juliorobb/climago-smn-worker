@@ -600,11 +600,21 @@ export default {
       if (q.resource === 'push-test' && request.method === 'POST') return await sendTestPush(request, env);
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
-      if (q.resource === 'health') return json({
-        ok: true, service: 'ClimaGo API', time: new Date().toISOString(),
-        pushStorageConfigured: Boolean(env.ALERTS_KV),
-        pushKeysConfigured: Boolean(env.VAPID_SERVER_PUBLIC_KEY && env.VAPID_SERVER_PRIVATE_KEY),
-      }, 200, { 'Cache-Control': 'no-store' });
+      if (q.resource === 'health') {
+        let lastScheduled = null;
+        if (env.ALERTS_KV) {
+          try {
+            const raw = await env.ALERTS_KV.get('automation:last-scheduled');
+            if (raw) lastScheduled = JSON.parse(raw);
+          } catch {}
+        }
+        return json({
+          ok: true, service: 'ClimaGo API', time: new Date().toISOString(),
+          pushStorageConfigured: Boolean(env.ALERTS_KV),
+          pushKeysConfigured: Boolean(env.VAPID_SERVER_PUBLIC_KEY && env.VAPID_SERVER_PRIVATE_KEY),
+          lastScheduled,
+        }, 200, { 'Cache-Control': 'no-store' });
+      }
 
       if (q.resource === 'alerts') {
         const lat = Number(q.lat), lon = Number(q.lon);
@@ -638,12 +648,30 @@ export default {
   },
 
   async scheduled(controller, env) {
+    const startedAt = new Date().toISOString();
     try {
       const result = await runScheduledAlerts(env);
-      console.log('ClimaGo Push schedule completado:', JSON.stringify({
-        cron: controller.cron, scheduledTime: controller.scheduledTime, ...result,
-      }));
+      const diagnostic = {
+        status: 'success', cron: controller.cron,
+        scheduledTime: controller.scheduledTime, startedAt,
+        completedAt: new Date().toISOString(), ...result,
+      };
+      if (env.ALERTS_KV) {
+        await env.ALERTS_KV.put('automation:last-scheduled', JSON.stringify(diagnostic), { expirationTtl: 604800 });
+      }
+      console.log('ClimaGo Push schedule completado:', JSON.stringify(diagnostic));
     } catch (error) {
+      const diagnostic = {
+        status: 'error', cron: controller.cron,
+        scheduledTime: controller.scheduledTime, startedAt,
+        completedAt: new Date().toISOString(),
+        error: String(error?.message || error),
+      };
+      try {
+        if (env.ALERTS_KV) await env.ALERTS_KV.put('automation:last-scheduled', JSON.stringify(diagnostic), { expirationTtl: 604800 });
+      } catch (storageError) {
+        console.error('No se pudo guardar el diagnóstico del Cron:', String(storageError));
+      }
       console.error('ClimaGo Push schedule falló:', String(error?.stack || error));
       throw error;
     }
