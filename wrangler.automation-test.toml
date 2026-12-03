@@ -1,0 +1,15 @@
+name = "climago-smn-automation-test"
+main = "worker.js"
+compatibility_date = "2026-11-02"
+
+# Entorno independiente de automatización: no reutiliza KV ni Worker de producción/Preview.
+[triggers]
+crons = ["*/10 * * * *"]
+
+[[kv_namespaces]]
+binding = "ALERTS_KV"
+id = "4e51bc03fecc42c6a51d4ebdda6db231"
+
+[vars]
+APP_ENV = "automation-test"
+VAPID_SUBJECT = "mailto:soporte@climago.app"
