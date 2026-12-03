@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/integration/automation-test-worker-2026-12-03' && inputs.confirm_automation_test == true
+    if: github.ref == 'refs/heads/integration/automation-test-worker-2026-12-03' && (github.event_name == 'push' || inputs.confirm_automation_test == true)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout automation test branch
