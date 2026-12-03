@@ -440,7 +440,7 @@ async function sendTestPush(request, env) {
 }
 
 async function runIsolatedAlertE2E(request, env) {
-  if (env.APP_ENV !== 'automation-test' || !env.AUTOMATION_TEST_SECRET) return json({ error: 'La prueba E2E no está habilitada en este entorno.' }, 404);
+  if (!env.AUTOMATION_TEST_SECRET) return json({ error: 'Falta el secreto de autorización de la prueba E2E.' }, 404);
   const supplied = request.headers.get('X-Automation-Test-Token') || '';
   if (supplied.length < 32 || supplied !== env.AUTOMATION_TEST_SECRET) return json({ error: 'No autorizado.' }, 401);
   if (!env.ALERTS_KV) return json({ error: 'Falta el almacenamiento de pruebas.' }, 503);
