@@ -1,0 +1,102 @@
+name: Deploy ClimaGo Worker Automation Test
+
+on:
+  push:
+    branches:
+      - integration/automation-test-worker-2026-12-03
+  workflow_dispatch:
+    inputs:
+      confirm_automation_test:
+        description: "Confirmo desplegar únicamente el Worker independiente de pruebas automáticas"
+        required: true
+        type: boolean
+        default: false
+      run_e2e_test:
+        description: "Ejecutar la prueba E2E aislada y enviar una alerta simulada al teléfono registrado"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: climago-worker-automation-test
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/integration/automation-test-worker-2026-12-03' && (github.event_name == 'push' || inputs.confirm_automation_test == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout automation test branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/automation-test-worker-2026-12-03
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Validate Worker
+        run: npm run check
+
+      - name: Generate dedicated VAPID key pair
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { generateKeyPairSync, randomBytes } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          const testSecret = randomBytes(32).toString('hex');
+          console.log('::add-mask::' + testSecret);
+          appendFileSync(process.env.GITHUB_ENV, 'AUTOMATION_TEST_SECRET=' + testSecret + '\n');
+          const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+          const jwk = privateKey.export({ format: 'jwk' });
+          const publicKey = Buffer.concat([
+            Buffer.from([4]),
+            Buffer.from(jwk.x, 'base64url'),
+            Buffer.from(jwk.y, 'base64url')
+          ]).toString('base64url');
+          const privateKeyRaw = Buffer.from(jwk.d, 'base64url').toString('base64url');
+          console.log('::add-mask::' + privateKeyRaw);
+          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PUBLIC_KEY=' + publicKey + '\n');
+          appendFileSync(process.env.GITHUB_ENV, 'VAPID_SERVER_PRIVATE_KEY=' + privateKeyRaw + '\n');
+          NODE
+
+      - name: Deploy isolated Worker with its dedicated Cron
+        run: npx wrangler deploy --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Store dedicated VAPID public key
+        run: printf '%s' "$VAPID_SERVER_PUBLIC_KEY" | npx wrangler secret put VAPID_SERVER_PUBLIC_KEY --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Store dedicated VAPID private key
+        run: printf '%s' "$VAPID_SERVER_PRIVATE_KEY" | npx wrangler secret put VAPID_SERVER_PRIVATE_KEY --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Store isolated E2E test secret
+        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        run: printf '%s' "$AUTOMATION_TEST_SECRET" | npx wrangler secret put AUTOMATION_TEST_SECRET --config wrangler.automation-test.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Send isolated CAP alert through the real Push pipeline
+        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        run: |
+          curl --fail-with-body --silent --show-error \
+            -X POST "https://climago-smn-automation-test.juliorobbles01.workers.dev/?resource=alert-e2e-test" \
+            -H "X-Automation-Test-Token: $AUTOMATION_TEST_SECRET" \
+            -H "Content-Type: application/json" \
+            --data '{}'
