@@ -439,6 +439,41 @@ async function sendTestPush(request, env) {
   return jsonForOrigin({ ok: true, status: response.status }, 200, request, env);
 }
 
+async function runIsolatedAlertE2E(request, env) {
+  if (env.APP_ENV !== 'automation-test' || !env.AUTOMATION_TEST_SECRET) return json({ error: 'La prueba E2E no está habilitada en este entorno.' }, 404);
+  const supplied = request.headers.get('X-Automation-Test-Token') || '';
+  if (supplied.length < 32 || supplied !== env.AUTOMATION_TEST_SECRET) return json({ error: 'No autorizado.' }, 401);
+  if (!env.ALERTS_KV) return json({ error: 'Falta el almacenamiento de pruebas.' }, 503);
+  const subscriptions = await listSubscriptions(env.ALERTS_KV);
+  if (!subscriptions.length) return json({ error: 'No hay suscripciones registradas en el entorno de pruebas.' }, 404);
+  const now = Date.now();
+  const iso = new Date(now).toISOString();
+  const expires = new Date(now + 3600000).toISOString();
+  const xml = '<?xml version="1.0"?><alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">' +
+    '<identifier>climago-e2e-' + now + '</identifier><sender>climago-test</sender>' +
+    '<sent>' + iso + '</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope>' +
+    '<info><event>Prueba técnica de alerta</event><headline>PRUEBA TÉCNICA · ClimaGo</headline>' +
+    '<description>Notificación simulada para verificar el recorrido de alertas. No es una alerta oficial.</description>' +
+    '<severity>Severe</severity><urgency>Immediate</urgency><certainty>Likely</certainty>' +
+    '<effective>' + iso + '</effective><onset>' + iso + '</onset><expires>' + expires + '</expires>' +
+    '<parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>' +
+    '<area><areaDesc>Zona de prueba</areaDesc><circle>-31.42,-64.18 100</circle></area></info></alert>';
+  const outcomes = [];
+  for (const record of subscriptions) {
+    if (!validCoordinates(Number(record.lat), Number(record.lon)) || !validSubscription(record.subscription)) continue;
+    const parsed = parseCap(xml, Number(record.lat), Number(record.lon));
+    const active = currentCapAlerts(parsed, now).find(alert => isRelevantForPush(alert, now));
+    if (!active) { outcomes.push({ subscriptionId: record.id, selected: false }); continue; }
+    try {
+      const first = await sendAlertPush(record, active, env);
+      const duplicate = await sendAlertPush(record, active, env);
+      outcomes.push({ subscriptionId: record.id, selected: true, firstDelivery: first.sent ? 'accepted' : 'not-sent', duplicateSuppressed: duplicate.skipped === true, status: first.status || null });
+    } catch (error) { outcomes.push({ subscriptionId: record.id, selected: true, error: String(error?.message || error) }); }
+  }
+  const selected = outcomes.filter(item => item.selected);
+  return json({ ok: selected.length > 0 && selected.every(item => item.firstDelivery === 'accepted' && item.duplicateSuppressed), testOnly: true, alertIdentifier: 'climago-e2e-' + now, parsedByCapParser: true, subscriptionsChecked: outcomes.length, subscriptionsSelected: selected.length, outcomes, note: 'El servicio Push aceptó el envío; la recepción visual en Android debe confirmarse en el dispositivo.' }, selected.length ? 200 : 422, { 'Cache-Control': 'no-store' });
+}
+
 async function removeSubscription(request, env) {
   if (!env.ALERTS_KV) return jsonForOrigin({ error: 'El almacenamiento de suscripciones no está configurado.' }, 503, request, env);
   const origin = request.headers.get('Origin') || '';
@@ -598,6 +633,7 @@ export default {
       if (q.resource === 'subscribe' && request.method === 'POST') return await saveSubscription(request, env);
       if (q.resource === 'unsubscribe' && request.method === 'POST') return await removeSubscription(request, env);
       if (q.resource === 'push-test' && request.method === 'POST') return await sendTestPush(request, env);
+      if (q.resource === 'alert-e2e-test' && request.method === 'POST') return await runIsolatedAlertE2E(request, env);
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
       if (q.resource === 'health') {
