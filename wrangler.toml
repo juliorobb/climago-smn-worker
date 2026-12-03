@@ -21,9 +21,8 @@ VAPID_SUBJECT = "mailto:soporte@climago.app"
 binding = "ALERTS_KV"
 id = "35f76904acef44939272005cd8ad67d2"
 
-# Variables públicas necesarias para el Worker de vista previa.
+# Clave pública VAPID para las vistas previas. El Worker permite los orígenes HTTPS *.climago.pages.dev.
 [previews.vars]
-APP_ORIGIN = "https://4a9d759f.climago.pages.dev"
 VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
 
 # La clave privada VAPID permanece como secreto en Cloudflare.
