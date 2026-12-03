@@ -1,10 +1,10 @@
-name: Deploy ClimaGo Worker (manual)
+name: Prepare ClimaGo Worker deployment (safe check)
 
 on:
   workflow_dispatch:
     inputs:
-      confirm_preview_deploy:
-        description: "Confirmo desplegar el Worker configurado en wrangler.toml"
+      confirm_check:
+        description: "Confirmo ejecutar pruebas y simulación, sin publicar el Worker"
         required: true
         type: boolean
         default: false
@@ -13,12 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: climago-worker-manual-deploy
+  group: climago-worker-deploy-check
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview_deploy == true
+  validate:
+    if: inputs.confirm_check == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout integration branch
@@ -37,8 +37,5 @@ jobs:
       - name: Validate Worker
         run: npm run check
 
-      - name: Deploy Worker
-        run: npx wrangler deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Simulate deployment without publishing
+        run: npx wrangler deploy --dry-run
