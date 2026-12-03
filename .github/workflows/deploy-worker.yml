@@ -1,0 +1,41 @@
+name: Prepare ClimaGo Worker deployment (safe check)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_check:
+        description: "Confirmo ejecutar pruebas y simulación, sin publicar el Worker"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: climago-worker-deploy-check
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: inputs.confirm_check == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/worker-cap-lifecycle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Validate Worker
+        run: npm run check
+
+      - name: Simulate deployment without publishing
+        run: npx wrangler deploy --dry-run
