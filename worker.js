@@ -28,14 +28,24 @@ function blocks(xml, tag) {
   return [...xml.matchAll(re)].map(m => m[1]);
 }
 export function isExplicitNoAlertsFeed(feed) {
-  const text = decodeXml(String(feed || ''))
+  const source = String(feed || '');
+  const text = decodeXml(source)
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
-  return text.includes('sin avisos meteorologicos') ||
-    text.includes('no se han emitido avisos meteorologicos');
+  if (text.includes('sin avisos meteorologicos') ||
+      text.includes('no se han emitido avisos meteorologicos')) return true;
+
+  // El RSS oficial puede representar “sin avisos” con un canal válido vacío,
+  // sin <item>, pero con título institucional y lastBuildDate verificable.
+  const officialChannel = /<rss\b/i.test(source) &&
+    /<channel\b/i.test(source) &&
+    /<title>\s*Ultimos Avisos publicados por el Servicio Meteorologico Nacional/i.test(text);
+  const hasItems = /<item\b/i.test(source);
+  const buildDate = source.match(/<(?:lastBuildDate|pubDate)>\s*([^<]+)\s*<\//i)?.[1]?.trim();
+  return officialChannel && !hasItems && Boolean(buildDate) && Number.isFinite(Date.parse(buildDate));
 }
 
 function extractCapUrls(feed) {
