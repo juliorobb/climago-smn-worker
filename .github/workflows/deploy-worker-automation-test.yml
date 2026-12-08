@@ -46,7 +46,7 @@ jobs:
         run: npm run check
 
       - name: Generate isolated E2E authorization secret
-        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true) || github.event_name == 'push'
         shell: bash
         run: |
           node --input-type=module <<'NODE'
@@ -60,7 +60,7 @@ jobs:
       # Crear/actualizar el secreto antes del deploy garantiza que la versión
       # del Worker que recibe la petición E2E ya incluya el binding secreto.
       - name: Store isolated E2E test secret
-        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true) || github.event_name == 'push'
         run: printf '%s' "$AUTOMATION_TEST_SECRET" | npx wrangler secret put AUTOMATION_TEST_SECRET --config wrangler.automation-test.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -73,7 +73,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Send isolated CAP alert through the real Push pipeline
-        if: github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true
+        if: (github.event_name == 'workflow_dispatch' && inputs.run_e2e_test == true) || github.event_name == 'push'
         run: |
           curl --fail-with-body --silent --show-error \
             -X POST "https://climago-smn-automation-test.juliorobbles01.workers.dev/?resource=alert-e2e-test" \
