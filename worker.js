@@ -27,6 +27,17 @@ function blocks(xml, tag) {
   const re = new RegExp(`<(?:[\\w.-]+:)?${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${tag}\\s*>`, 'gi');
   return [...xml.matchAll(re)].map(m => m[1]);
 }
+export function isExplicitNoAlertsFeed(feed) {
+  const text = decodeXml(String(feed || ''))
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return text.includes('sin avisos meteorologicos') ||
+    text.includes('no se han emitido avisos meteorologicos');
+}
+
 function extractCapUrls(feed) {
   const candidates = [];
   const attributes = /(?:href|url)[ \t\r\n]*=[ \t\r\n]*["']([^"']+)["']/gi;
@@ -175,9 +186,16 @@ async function getAlerts(lat, lon) {
   const feed = await feedResponse.text();
   const urls = extractCapUrls(feed);
   if (!urls.length) {
+    if (isExplicitNoAlertsFeed(feed)) {
+      return emptyResult({
+        coverageComplete: true,
+        status: 'complete',
+        message: 'El feed oficial RSS CAP del SMN informa que no se han emitido avisos meteorológicos.',
+      });
+    }
     return emptyResult({
       status: 'index-without-xml-links',
-      message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos.',
+      message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos ni una confirmación oficial de ausencia de avisos.',
     });
   }
 
