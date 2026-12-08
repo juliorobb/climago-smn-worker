@@ -11,11 +11,6 @@ on:
         required: true
         type: boolean
         default: false
-      run_e2e_test:
-        description: "Ejecutar la prueba E2E aislada y enviar una alerta simulada al teléfono registrado"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -47,12 +42,6 @@ jobs:
 
       - name: Deploy isolated Worker with its dedicated Cron
         run: npx wrangler deploy --config wrangler.automation-test.toml
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
- 
-      - name: Remove temporary E2E authorization secret
-        run: npx wrangler secret delete AUTOMATION_TEST_SECRET --config wrangler.automation-test.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
