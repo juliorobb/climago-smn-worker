@@ -40,9 +40,10 @@ export function isExplicitNoAlertsFeed(feed) {
 
   // El RSS oficial puede representar “sin avisos” con un canal válido vacío,
   // sin <item>, pero con título institucional y lastBuildDate verificable.
+  const normalizedSource = source.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const officialChannel = /<rss\b/i.test(source) &&
     /<channel\b/i.test(source) &&
-    /<title>\s*Ultimos Avisos publicados por el Servicio Meteorologico Nacional/i.test(text);
+    /<title>\s*Ultimos Avisos publicados por el Servicio Meteorologico Nacional/i.test(normalizedSource);
   const hasItems = /<item\b/i.test(source);
   const buildDate = source.match(/<(?:lastBuildDate|pubDate)>\s*([^<]+)\s*<\//i)?.[1]?.trim();
   return officialChannel && !hasItems && Boolean(buildDate) && Number.isFinite(Date.parse(buildDate));
