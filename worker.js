@@ -501,7 +501,19 @@ async function runIsolatedAlertE2E(request, env) {
     } catch (error) { outcomes.push({ subscriptionId: record.id, selected: true, error: String(error?.message || error) }); }
   }
   const selected = outcomes.filter(item => item.selected);
-  return json({ ok: selected.length > 0 && selected.every(item => item.firstDelivery === 'accepted' && item.duplicateSuppressed), testOnly: true, alertIdentifier: 'climago-e2e-' + now, parsedByCapParser: true, subscriptionsChecked: outcomes.length, subscriptionsSelected: selected.length, outcomes, note: 'El servicio Push aceptó el envío; la recepción visual en Android debe confirmarse en el dispositivo.' }, selected.length ? 200 : 422, { 'Cache-Control': 'no-store' });
+  const delivered = selected.length > 0 && selected.every(item => item.firstDelivery === 'accepted' && item.duplicateSuppressed);
+  return json({
+    ok: delivered,
+    testOnly: true,
+    alertIdentifier: 'climago-e2e-' + now,
+    parsedByCapParser: true,
+    subscriptionsChecked: outcomes.length,
+    subscriptionsSelected: selected.length,
+    outcomes,
+    note: delivered
+      ? 'El proveedor Push aceptó el envío y la segunda entrega fue suprimida por deduplicación. La recepción visual debe confirmarse en Android.'
+      : 'La prueba E2E no se completó: al menos una entrega Push fue rechazada o no pudo seleccionarse.',
+  }, delivered ? 200 : (selected.length ? 502 : 422), { 'Cache-Control': 'no-store' });
 }
 
 async function removeSubscription(request, env) {
