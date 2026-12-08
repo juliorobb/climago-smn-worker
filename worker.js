@@ -457,7 +457,22 @@ async function sendTestPush(request, env) {
 async function runIsolatedAlertE2E(request, env) {
   if (!env.AUTOMATION_TEST_SECRET) return json({ error: 'Falta el secreto de autorización de la prueba E2E.' }, 404);
   const supplied = request.headers.get('X-Automation-Test-Token') || '';
-  if (supplied.length < 32 || supplied !== env.AUTOMATION_TEST_SECRET) return json({ error: 'No autorizado.' }, 401);
+  if (supplied.length < 32 || supplied !== env.AUTOMATION_TEST_SECRET) {
+    const digest = async (value) => {
+      const bytes = new TextEncoder().encode(String(value || ''));
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(hash)).slice(0, 8).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    };
+    return json({
+      error: 'No autorizado.',
+      diagnostic: {
+        suppliedLength: supplied.length,
+        configuredLength: String(env.AUTOMATION_TEST_SECRET || '').length,
+        suppliedHash: await digest(supplied),
+        configuredHash: await digest(env.AUTOMATION_TEST_SECRET),
+      },
+    }, 401);
+  }
   if (!env.ALERTS_KV) return json({ error: 'Falta el almacenamiento de pruebas.' }, 503);
   const subscriptions = await listSubscriptions(env.ALERTS_KV);
   if (!subscriptions.length) return json({ error: 'No hay suscripciones registradas en el entorno de pruebas.' }, 404);
