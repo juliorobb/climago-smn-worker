@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -141,4 +141,10 @@ test('la fixture CAP E2E selecciona Córdoba y supera los filtros de Push', () =
   assert.equal(alert.affectsLocation, true);
   assert.equal(getAlertLevel(alert), 'naranja');
   assert.equal(isRelevantForPush(alert), true);
+});
+test('recognizes the official SMN CAP feed explicit no-alerts message', () => {
+  assert.equal(isExplicitNoAlertsFeed('<html><body>Sin Avisos Meteorologicos</body></html>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<p>No se han emitido Avisos Meteorologicos en la REPUBLICA ARGENTINA</p>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/a.xml</link></item></channel></rss>'), false);
+  assert.equal(isExplicitNoAlertsFeed('<html>Servicio no disponible</html>'), false);
 });
