@@ -1,12 +1,11 @@
-name = "push-notifications-infra-climago-smn"
+name = "climago-smn"
 main = "worker.js"
 compatibility_date = "2026-11-02"
 
-# Cron: consulta avisos CAP cada 10 minutos (Cloudflare ejecuta cron en UTC).
+# Producción: cron y KV productivo. No se despliega desde el workflow Preview.
 [triggers]
 crons = ["*/10 * * * *"]
 
-# Almacenamiento de producción.
 [[kv_namespaces]]
 binding = "ALERTS_KV"
 id = "7bc92d39b46e4fb599d2ad8461d764e8"
@@ -14,16 +13,18 @@ id = "7bc92d39b46e4fb599d2ad8461d764e8"
 [vars]
 VAPID_SUBJECT = "mailto:soporte@climago.app"
 
-# Recursos aislados para Worker Previews (ramas y pull requests).
+# Configuración aislada de Workers Previews.
+# Cloudflare no ejecuta Cron Triggers en Previews.
 [previews]
 
 [[previews.kv_namespaces]]
 binding = "ALERTS_KV"
 id = "35f76904acef44939272005cd8ad67d2"
 
-# Variables públicas necesarias para el Worker de vista previa.
 [previews.vars]
-APP_ORIGIN = "https://4a9d759f.climago.pages.dev"
+APP_ENV = "preview"
+VAPID_SUBJECT = "mailto:soporte@climago.app"
 VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
 
-# La clave privada VAPID permanece como secreto en Cloudflare.
+# VAPID_SERVER_PRIVATE_KEY debe configurarse como secreto de Preview en Cloudflare;
+# nunca se guarda en este archivo.

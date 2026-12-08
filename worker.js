@@ -27,6 +27,28 @@ function blocks(xml, tag) {
   const re = new RegExp(`<(?:[\\w.-]+:)?${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${tag}\\s*>`, 'gi');
   return [...xml.matchAll(re)].map(m => m[1]);
 }
+export function isExplicitNoAlertsFeed(feed) {
+  const source = String(feed || '');
+  const text = decodeXml(source)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (text.includes('sin avisos meteorologicos') ||
+      text.includes('no se han emitido avisos meteorologicos')) return true;
+
+  // El RSS oficial puede representar “sin avisos” con un canal válido vacío,
+  // sin <item>, pero con título institucional y lastBuildDate verificable.
+  const normalizedSource = source.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const officialChannel = /<rss\b/i.test(source) &&
+    /<channel\b/i.test(source) &&
+    /<title>\s*Ultimos Avisos publicados por el Servicio Meteorologico Nacional/i.test(normalizedSource);
+  const hasItems = /<item\b/i.test(source);
+  const buildDate = source.match(/<(?:lastBuildDate|pubDate)>\s*([^<]+)\s*<\//i)?.[1]?.trim();
+  return officialChannel && !hasItems && Boolean(buildDate) && Number.isFinite(Date.parse(buildDate));
+}
+
 function extractCapUrls(feed) {
   const candidates = [];
   const attributes = /(?:href|url)[ \t\r\n]*=[ \t\r\n]*["']([^"']+)["']/gi;
@@ -175,9 +197,16 @@ async function getAlerts(lat, lon) {
   const feed = await feedResponse.text();
   const urls = extractCapUrls(feed);
   if (!urls.length) {
+    if (isExplicitNoAlertsFeed(feed)) {
+      return emptyResult({
+        coverageComplete: true,
+        status: 'complete',
+        message: 'El feed oficial RSS CAP del SMN informa que no se han emitido avisos meteorológicos.',
+      });
+    }
     return emptyResult({
       status: 'index-without-xml-links',
-      message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos.',
+      message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos ni una confirmación oficial de ausencia de avisos.',
     });
   }
 
@@ -187,9 +216,12 @@ async function getAlerts(lat, lon) {
   let failedDocuments = 0;
   let rateLimited = false;
 
-  // Dos descargas simultáneas como máximo: evita ráfagas contra el servidor del SMN.
-  for (let i = 0; i < urls.length; i += 2) {
-    const batch = await Promise.all(urls.slice(i, i + 2).map(async url => {
+  // Lotes limitados: evita procesar cientos de documentos en serie.
+  // El índice puede contener más de 200 XML; dos por vez prolongaba demasiado
+  // la consulta interactiva y podía dejar la pantalla esperando varios minutos.
+  const batchSize = 12;
+  for (let i = 0; i < urls.length; i += batchSize) {
+    const batch = await Promise.all(urls.slice(i, i + batchSize).map(async url => {
       attemptedDocuments++;
       try {
         const r = await fetch(url, {
@@ -219,19 +251,7 @@ async function getAlerts(lat, lon) {
   // Los mensajes CAP Cancel contienen referencias al aviso original.
   // Se eliminan del conjunto activo los identificadores cancelados, aunque el
   // documento original siga apareciendo temporalmente en el índice del SMN.
-  const cancelledIdentifiers = new Set(
-    results.filter(a => String(a.msgType || '').toLowerCase() === 'cancel')
-      .flatMap(a => referencedIdentifiers(a.references))
-  );
-  const active = results.filter(a =>
-    a.identifier &&
-    String(a.status || '').toLowerCase() === 'actual' &&
-    String(a.msgType || '').toLowerCase() !== 'cancel' &&
-    !cancelledIdentifiers.has(a.identifier) &&
-    (!a.expires || (Number.isFinite(Date.parse(a.expires)) && Date.parse(a.expires) >= now))
-  );
-  const unique = [...new Map(active.map(a => [a.identifier, a])).values()];
-  unique.sort((a, b) => Number(b.affectsLocation) - Number(a.affectsLocation));
+  const unique = currentCapAlerts(results, now);
 
   const coverageComplete = attemptedDocuments === urls.length &&
     downloadedDocuments === urls.length &&
@@ -342,6 +362,34 @@ export function getAlertLevel(alert) {
 export function referencedIdentifiers(references) {
   return String(references || '').trim().split(/\s+/).filter(Boolean)
     .map(item => item.split(',')[1] || '').filter(Boolean);
+}
+
+
+export function currentCapAlerts(records, now = Date.now()) {
+  const list = Array.isArray(records) ? records : [];
+  const cancelledIdentifiers = new Set(
+    list.filter(alert => String(alert.msgType || '').toLowerCase() === 'cancel')
+      .flatMap(alert => referencedIdentifiers(alert.references))
+  );
+  const updatedIdentifiers = new Set(
+    list.filter(alert => String(alert.msgType || '').toLowerCase() === 'update')
+      .flatMap(alert => referencedIdentifiers(alert.references))
+  );
+  const active = list.filter(alert => {
+    const identifier = alert.identifier;
+    const messageType = String(alert.msgType || '').toLowerCase();
+    const status = String(alert.status || '').toLowerCase();
+    const expiry = alert.expires ? Date.parse(alert.expires) : NaN;
+    return Boolean(identifier) &&
+      status === 'actual' &&
+      messageType !== 'cancel' &&
+      !cancelledIdentifiers.has(identifier) &&
+      !updatedIdentifiers.has(identifier) &&
+      (!alert.expires || (Number.isFinite(expiry) && expiry >= now));
+  });
+  const unique = [...new Map(active.map(alert => [alert.identifier, alert])).values()];
+  unique.sort((a, b) => Number(b.affectsLocation) - Number(a.affectsLocation));
+  return unique;
 }
 
 // Solo Naranja/Rojo generan Push. Amarillo permanece visible dentro de ClimaGo.
@@ -588,8 +636,12 @@ export default {
       }, 200, { 'Cache-Control': 'no-store' });
 
       if (q.resource === 'alerts') {
+        const origin = request.headers.get('Origin') || '';
+        if (!isAllowedAppOrigin(origin, env)) {
+          return jsonForOrigin({ error: 'Origen no autorizado.' }, 403, request, env, { 'Cache-Control': 'no-store' });
+        }
         const lat = Number(q.lat), lon = Number(q.lon);
-        if (!validCoordinates(lat, lon)) return json({ error: 'Coordenadas lat/lon inválidas.' }, 400);
+        if (!validCoordinates(lat, lon)) return jsonForOrigin({ error: 'Coordenadas lat/lon inválidas.' }, 400, request, env);
         const data = await getAlerts(lat, lon);
         const dataStatus = data.coverageComplete ? 'ok' :
           data.rateLimited ? 'rate_limited' :
@@ -605,8 +657,8 @@ export default {
           },
         };
         const ttl = data.coverageComplete ? 120 : 60;
-        return json({ cap, testedAt: data.generatedAt, location: data.location }, 200, {
-          'Cache-Control': 'public, max-age=' + ttl,
+        return jsonForOrigin({ cap, testedAt: data.generatedAt, location: data.location }, 200, request, env, {
+          'Cache-Control': 'no-store',
           ...(data.retryAfterSeconds ? { 'Retry-After': String(data.retryAfterSeconds) } : {}),
         });
       }
