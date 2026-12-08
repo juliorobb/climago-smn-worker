@@ -148,3 +148,10 @@ test('recognizes the official SMN CAP feed explicit no-alerts message', () => {
   assert.equal(isExplicitNoAlertsFeed('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/a.xml</link></item></channel></rss>'), false);
   assert.equal(isExplicitNoAlertsFeed('<html>Servicio no disponible</html>'), false);
 });
+
+test('recognizes an empty official SMN RSS channel with a valid build date as no current alerts', () => {
+  const emptyOfficialFeed = `<?xml version="1.0"?><rss version="2.0"><channel><title>Ultimos Avisos publicados por el Servicio Meteorologico Nacional (SMN) de Argentina</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>`;
+  assert.equal(isExplicitNoAlertsFeed(emptyOfficialFeed), true);
+  const emptyUnofficialFeed = '<rss><channel><title>Noticias</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>';
+  assert.equal(isExplicitNoAlertsFeed(emptyUnofficialFeed), false);
+});
