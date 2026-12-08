@@ -404,6 +404,21 @@ async function saveSubscription(request, env) {
 }
 
 
+async function pushProviderFailure(response, endpoint) {
+  let provider = 'desconocido';
+  try { provider = new URL(endpoint).hostname; } catch {}
+  let detail = '';
+  try {
+    detail = (await response.clone().text()).replace(/[\\r\\n\\t]+/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 300);
+  } catch {}
+  return [
+    'Proveedor Push: ' + provider,
+    'HTTP ' + response.status,
+    response.statusText || '',
+    detail ? 'Respuesta: ' + detail : '',
+  ].filter(Boolean).join(' · ');
+}
+
 async function sendTestPush(request, env) {
   if (!env.ALERTS_KV) return jsonForOrigin({ error: 'El almacenamiento de suscripciones no está configurado.' }, 503, request, env);
   const origin = request.headers.get('Origin') || '';
@@ -434,7 +449,7 @@ async function sendTestPush(request, env) {
     await env.ALERTS_KV.delete(SUBSCRIPTION_PREFIX + id);
     return jsonForOrigin({ error: 'El servicio Push informó que la suscripción venció. Hay que registrarla nuevamente.' }, 410, request, env);
   }
-  if (!response.ok) return jsonForOrigin({ error: 'El servicio Push respondió HTTP ' + response.status + '.' }, 502, request, env);
+  if (!response.ok) return jsonForOrigin({ error: 'No se pudo entregar la notificación: ' + await pushProviderFailure(response, record.subscription.endpoint) }, 502, request, env);
   await env.ALERTS_KV.put(testKey, String(Date.now()), { expirationTtl: 300 });
   return jsonForOrigin({ ok: true, status: response.status }, 200, request, env);
 }
@@ -541,7 +556,7 @@ async function sendAlertPush(record, alert, env) {
     ]);
     return { removed: true, status: response.status };
   }
-  if (!response.ok) throw new Error('Push endpoint respondió HTTP ' + response.status);
+  if (!response.ok) throw new Error('No se pudo entregar la alerta: ' + await pushProviderFailure(response, record.subscription.endpoint));
 
   history[alert.identifier] = new Date().toISOString();
   const entries = Object.entries(history).sort((a, b) => Date.parse(b[1]) - Date.parse(a[1])).slice(0, MAX_PUSH_HISTORY);
