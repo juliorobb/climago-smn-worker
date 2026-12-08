@@ -60,7 +60,7 @@ jobs:
           import { appendFileSync } from 'node:fs';
           const testSecret = randomBytes(32).toString('hex');
           console.log('::add-mask::' + testSecret);
-          appendFileSync(process.env.GITHUB_ENV, 'AUTOMATION_TEST_SECRET=' + testSecret + '\\n');
+          appendFileSync(process.env.GITHUB_ENV, 'AUTOMATION_TEST_SECRET=' + testSecret + '\n');
           NODE
 
       # El secreto se aplica después del deploy para garantizar que la versión activa
