@@ -607,8 +607,12 @@ export default {
       }, 200, { 'Cache-Control': 'no-store' });
 
       if (q.resource === 'alerts') {
+        const origin = request.headers.get('Origin') || '';
+        if (!isAllowedAppOrigin(origin, env)) {
+          return jsonForOrigin({ error: 'Origen no autorizado.' }, 403, request, env, { 'Cache-Control': 'no-store' });
+        }
         const lat = Number(q.lat), lon = Number(q.lon);
-        if (!validCoordinates(lat, lon)) return json({ error: 'Coordenadas lat/lon inválidas.' }, 400);
+        if (!validCoordinates(lat, lon)) return jsonForOrigin({ error: 'Coordenadas lat/lon inválidas.' }, 400, request, env);
         const data = await getAlerts(lat, lon);
         const dataStatus = data.coverageComplete ? 'ok' :
           data.rateLimited ? 'rate_limited' :
@@ -624,8 +628,8 @@ export default {
           },
         };
         const ttl = data.coverageComplete ? 120 : 60;
-        return json({ cap, testedAt: data.generatedAt, location: data.location }, 200, {
-          'Cache-Control': 'public, max-age=' + ttl,
+        return jsonForOrigin({ cap, testedAt: data.generatedAt, location: data.location }, 200, request, env, {
+          'Cache-Control': 'no-store',
           ...(data.retryAfterSeconds ? { 'Retry-After': String(data.retryAfterSeconds) } : {}),
         });
       }
