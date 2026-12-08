@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -124,4 +124,11 @@ test('CAP Cancel removes the referenced alert from the active set', () => {
     references: 'smn.gob.ar,old-alert,2026-11-15T13:00:00Z',
   };
   assert.deepEqual(currentCapAlerts([previous, cancel], NOW), []);
+});
+
+test('recognizes the official SMN CAP feed explicit no-alerts message', () => {
+  assert.equal(isExplicitNoAlertsFeed('<html><body>Sin Avisos Meteorologicos</body></html>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<p>No se han emitido Avisos Meteorologicos en la REPUBLICA ARGENTINA</p>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/a.xml</link></item></channel></rss>'), false);
+  assert.equal(isExplicitNoAlertsFeed('<html>Servicio no disponible</html>'), false);
 });
