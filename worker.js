@@ -282,7 +282,7 @@ const MAX_SUBSCRIPTIONS = 1000;
 const MAX_PUSH_HISTORY = 500;
 
 const AUTOMATION_TEST_PREFIX = 'automation:test-pending:';
-function buildAutomationTestAlert(lat, lon, now = Date.now()) {
+export function buildAutomationTestAlert(lat, lon, now = Date.now()) {
   const effective = new Date(now - 60000).toISOString();
   const expires = new Date(now + 15 * 60000).toISOString();
   const xml = `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
