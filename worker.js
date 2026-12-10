@@ -281,6 +281,26 @@ const SENT_PREFIX = 'sent:';
 const MAX_SUBSCRIPTIONS = 1000;
 const MAX_PUSH_HISTORY = 500;
 
+const AUTOMATION_TEST_PREFIX = 'automation:test-pending:';
+function buildAutomationTestAlert(lat, lon, now = Date.now()) {
+  const effective = new Date(now - 60000).toISOString();
+  const expires = new Date(now + 15 * 60000).toISOString();
+  const xml = `<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+    <identifier>climago-automation-test-${now}</identifier>
+    <sender>climago-automation-test</sender><sent>${effective}</sent>
+    <status>Actual</status><msgType>Alert</msgType><scope>Public</scope>
+    <info><event>Prueba automática del sistema de alertas</event>
+      <headline>PRUEBA AUTOMÁTICA · ClimaGo</headline>
+      <description>Notificación simulada: el proceso programado del Worker llegó a este teléfono. No es una alerta meteorológica oficial.</description>
+      <severity>Severe</severity><urgency>Immediate</urgency><certainty>Likely</certainty>
+      <effective>${effective}</effective><expires>${expires}</expires>
+      <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
+      <area><areaDesc>Zona de prueba</areaDesc><circle>${lat},${lon} 25</circle></area>
+    </info></alert>`;
+  return parseCap(xml, lat, lon)[0];
+}
+
+
 function isAllowedAppOrigin(origin, env) {
   if (!origin) return false;
   if (env.APP_ORIGIN && origin === env.APP_ORIGIN) return true;
@@ -483,6 +503,35 @@ async function sendTestPush(request, env) {
   return jsonForOrigin({ ok: true, status: response.status }, 200, request, env);
 }
 
+
+async function queueAutomationTest(request, env) {
+  if (env.APP_ENV !== 'automation-test') {
+    return jsonForOrigin({ error: 'La prueba automática solo está disponible en el entorno aislado.' }, 404, request, env);
+  }
+  if (!env.ALERTS_KV) return jsonForOrigin({ error: 'El almacenamiento de pruebas no está configurado.' }, 503, request, env);
+  const origin = request.headers.get('Origin') || '';
+  if (!isAllowedAppOrigin(origin, env)) return jsonForOrigin({ error: 'Origen no autorizado.' }, 403, request, env);
+  let body;
+  try { body = await request.json(); } catch { return jsonForOrigin({ error: 'JSON inválido.' }, 400, request, env); }
+  if (body?.confirm !== 'CLIMAGO_AUTOMATION_TEST') {
+    return jsonForOrigin({ error: 'Falta la confirmación explícita de prueba automática.' }, 400, request, env);
+  }
+  const subscriptions = await listSubscriptions(env.ALERTS_KV);
+  const eligible = subscriptions.filter(record =>
+    validCoordinates(Number(record.lat), Number(record.lon)) && validSubscription(record.subscription));
+  if (!eligible.length) return jsonForOrigin({ error: 'No hay suscripciones válidas en el entorno de pruebas.' }, 404, request, env);
+  const queuedAt = new Date().toISOString();
+  for (const record of eligible) {
+    await env.ALERTS_KV.put(AUTOMATION_TEST_PREFIX + record.id, JSON.stringify({
+      queuedAt, expiresAt: Date.now() + 15 * 60 * 1000,
+    }), { expirationTtl: 900 });
+  }
+  return jsonForOrigin({
+    ok: true, queued: eligible.length, queuedAt,
+    message: 'Prueba simulada en cola. El próximo Cron la enviará automáticamente; no es una alerta oficial.',
+  }, 202, request, env, { 'Cache-Control': 'no-store' });
+}
+
 async function removeSubscription(request, env) {
   if (!env.ALERTS_KV) return jsonForOrigin({ error: 'El almacenamiento de suscripciones no está configurado.' }, 503, request, env);
   const origin = request.headers.get('Origin') || '';
@@ -562,7 +611,37 @@ async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
   if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
   const subscriptions = await listSubscriptions(env.ALERTS_KV);
-  if (!subscriptions.length) return { subscriptions: 0, locations: 0, sent: 0 };
+  const diagnostics = {
+    subscriptions: subscriptions.length, locations: 0, sent: 0,
+    capQueries: [], pushErrors: [], automationTest: { queued: 0, sent: 0, failed: 0, expired: 0 },
+  };
+
+  // La prueba simulada se procesa dentro del Cron real, con el mismo constructor
+  // de payload, suscripción, VAPID y proveedor Push que una alerta oficial.
+  for (const record of subscriptions) {
+    const pendingKey = AUTOMATION_TEST_PREFIX + record.id;
+    const raw = await env.ALERTS_KV.get(pendingKey);
+    if (!raw) continue;
+    diagnostics.automationTest.queued++;
+    try {
+      const pending = JSON.parse(raw);
+      if (Number(pending.expiresAt) < Date.now()) {
+        diagnostics.automationTest.expired++;
+        await env.ALERTS_KV.delete(pendingKey);
+        continue;
+      }
+      const alert = buildAutomationTestAlert(Number(record.lat), Number(record.lon));
+      if (!alert || !isRelevantForPush(alert)) throw new Error('La alerta CAP simulada no superó el filtro de ubicación, vigencia y nivel.');
+      const outcome = await sendAlertPush(record, alert, env);
+      if (outcome.sent) diagnostics.automationTest.sent++;
+      await env.ALERTS_KV.delete(pendingKey);
+    } catch (error) {
+      diagnostics.automationTest.failed++;
+      diagnostics.pushErrors.push({ subscriptionId: record.id, phase: 'automation-test', error: String(error?.message || error) });
+      // Se consume la orden para evitar repetir indefinidamente un envío fallido.
+      await env.ALERTS_KV.delete(pendingKey);
+    }
+  }
 
   // Una sola consulta CAP por ubicación única, aunque haya varios teléfonos suscriptos allí.
   const locations = new Map();
@@ -572,32 +651,57 @@ async function runScheduledAlerts(env) {
     if (!locations.has(key)) locations.set(key, { lat: Number(record.lat), lon: Number(record.lon), records: [] });
     locations.get(key).records.push(record);
   }
+  diagnostics.locations = locations.size;
 
-  let sent = 0;
   for (const location of locations.values()) {
-    const result = await getAlerts(location.lat, location.lon);
-    // No declarar ausencia de riesgo ni enviar avisos automáticos con catálogo incompleto.
-    if (!result.coverageComplete) {
-      console.warn('Push omitido: catálogo CAP incompleto', {
-        lat: location.lat, lon: location.lon,
-        found: result.feedItemsFound, downloaded: result.downloadedDocuments,
-        failed: result.failedDocuments, rateLimited: result.rateLimited,
+    const locationDiagnostic = {
+      lat: location.lat, lon: location.lon,
+      feedItemsFound: 0, attemptedDocuments: 0, downloadedDocuments: 0,
+      failedDocuments: 0, coverageComplete: false, status: 'not-queried',
+      activeForLocation: 0, selectedForPush: 0, sent: 0, skippedReason: null,
+    };
+    try {
+      const result = await getAlerts(location.lat, location.lon);
+      Object.assign(locationDiagnostic, {
+        feedItemsFound: result.feedItemsFound || 0,
+        attemptedDocuments: result.attemptedDocuments || 0,
+        downloadedDocuments: result.downloadedDocuments || 0,
+        failedDocuments: result.failedDocuments || 0,
+        coverageComplete: result.coverageComplete === true,
+        status: result.status,
+        activeForLocation: result.activeForLocation?.length || 0,
       });
-      continue;
-    }
-    const active = result.activeForLocation.filter(alert => isRelevantForPush(alert));
-    for (const record of location.records) {
-      for (const alert of active) {
-        try {
-          const outcome = await sendAlertPush(record, alert, env);
-          if (outcome.sent) sent++;
-        } catch (error) {
-          console.error('No se pudo enviar Push', record.id, alert.identifier, String(error));
+      if (!result.coverageComplete) {
+        locationDiagnostic.skippedReason = 'CAP catalog incompleto o no verificable';
+        diagnostics.capQueries.push(locationDiagnostic);
+        continue;
+      }
+      const active = result.activeForLocation.filter(alert => isRelevantForPush(alert));
+      locationDiagnostic.selectedForPush = active.length;
+      for (const record of location.records) {
+        for (const alert of active) {
+          try {
+            const outcome = await sendAlertPush(record, alert, env);
+            if (outcome.sent) {
+              diagnostics.sent++;
+              locationDiagnostic.sent++;
+            }
+          } catch (error) {
+            diagnostics.pushErrors.push({
+              subscriptionId: record.id, alertIdentifier: alert.identifier,
+              phase: 'official-alert', error: String(error?.message || error),
+            });
+          }
         }
       }
+      if (!active.length) locationDiagnostic.skippedReason = 'No hay alertas vigentes elegibles para Push en esta ubicación';
+    } catch (error) {
+      locationDiagnostic.status = 'error';
+      locationDiagnostic.skippedReason = String(error?.message || error);
     }
+    diagnostics.capQueries.push(locationDiagnostic);
   }
-  return { subscriptions: subscriptions.length, locations: locations.size, sent };
+  return diagnostics;
 }
 
 async function officialRadar(q) {
@@ -642,6 +746,7 @@ export default {
       if (q.resource === 'subscribe' && request.method === 'POST') return await saveSubscription(request, env);
       if (q.resource === 'unsubscribe' && request.method === 'POST') return await removeSubscription(request, env);
       if (q.resource === 'push-test' && request.method === 'POST') return await sendTestPush(request, env);
+      if (q.resource === 'automation-test-queue' && request.method === 'POST') return await queueAutomationTest(request, env);
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
       if (q.resource === 'health') {
@@ -688,7 +793,7 @@ export default {
         });
       }
       if (q.resource === 'radar-snapshot' || q.resource === 'radar-tile') return await officialRadar(q);
-      return json({ error: 'Recurso no reconocido. Usá resource=health, alerts, radar-snapshot, radar-tile o push-public-key.' }, 404);
+      return json({ error: 'Recurso no reconocido. Usá resource=health, alerts, radar-snapshot, radar-tile, push-public-key o automation-test-queue.' }, 404);
     } catch (e) {
       console.error('ClimaGo Worker error:', e);
       return json({ error: 'No se pudo completar la solicitud.', detail: String(e?.message || e) }, 502, { 'Cache-Control': 'no-store' });
