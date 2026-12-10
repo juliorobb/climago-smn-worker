@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed, buildAutomationTestAlert } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -154,4 +154,13 @@ test('recognizes an empty official SMN RSS channel with a valid build date as no
   assert.equal(isExplicitNoAlertsFeed(emptyOfficialFeed), true);
   const emptyUnofficialFeed = '<rss><channel><title>Noticias</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>';
   assert.equal(isExplicitNoAlertsFeed(emptyUnofficialFeed), false);
+});
+
+test('la prueba automática genera un CAP simulado local y elegible para Push', () => {
+  const alert = buildAutomationTestAlert(-31.4167, -64.1833);
+  assert.equal(alert.affectsLocation, true);
+  assert.equal(getAlertLevel(alert), 'naranja');
+  assert.equal(isRelevantForPush(alert), true);
+  assert.match(alert.headline, /PRUEBA AUTOMÁTICA/);
+  assert.match(alert.description, /No es una alerta meteorológica oficial/);
 });
