@@ -282,6 +282,8 @@ const MAX_SUBSCRIPTIONS = 1000;
 const MAX_PUSH_HISTORY = 500;
 
 const AUTOMATION_TEST_PREFIX = 'automation:test-pending:';
+const AUTOMATION_TEST_RESULT_KEY = 'automation:last-test';
+const AUTOMATION_TEST_TTL_SECONDS = 24 * 60 * 60;
 export function buildAutomationTestAlert(lat, lon, now = Date.now()) {
   const effective = new Date(now - 60000).toISOString();
   const expires = new Date(now + 15 * 60000).toISOString();
@@ -521,14 +523,22 @@ async function queueAutomationTest(request, env) {
     validCoordinates(Number(record.lat), Number(record.lon)) && validSubscription(record.subscription));
   if (!eligible.length) return jsonForOrigin({ error: 'No hay suscripciones válidas en el entorno de pruebas.' }, 404, request, env);
   const queuedAt = new Date().toISOString();
+  const existing = await env.ALERTS_KV.get(AUTOMATION_TEST_PREFIX + eligible[0].id);
+  if (existing) return jsonForOrigin({ error: 'Ya hay una prueba automática pendiente. Consultá el diagnóstico antes de crear otra.' }, 409, request, env);
+  const requestId = 'climago-auto-test-' + Date.now();
   for (const record of eligible) {
     await env.ALERTS_KV.put(AUTOMATION_TEST_PREFIX + record.id, JSON.stringify({
-      queuedAt, expiresAt: Date.now() + 15 * 60 * 1000,
-    }), { expirationTtl: 900 });
+      requestId, queuedAt, expiresAt: Date.now() + AUTOMATION_TEST_TTL_SECONDS * 1000,
+    }), { expirationTtl: AUTOMATION_TEST_TTL_SECONDS });
   }
+  await env.ALERTS_KV.put(AUTOMATION_TEST_RESULT_KEY, JSON.stringify({
+    requestId, status: 'queued', queued: eligible.length, queuedAt,
+    expiresAt: new Date(Date.now() + AUTOMATION_TEST_TTL_SECONDS * 1000).toISOString(),
+  }), { expirationTtl: 7 * 24 * 60 * 60 });
   return jsonForOrigin({
-    ok: true, queued: eligible.length, queuedAt,
-    message: 'Prueba simulada en cola. El próximo Cron la enviará automáticamente; no es una alerta oficial.',
+    ok: true, requestId, queued: eligible.length, queuedAt,
+    expiresInSeconds: AUTOMATION_TEST_TTL_SECONDS,
+    message: 'Prueba simulada en cola durante 24 horas. El Cron la enviará automáticamente; no es una alerta oficial.',
   }, 202, request, env, { 'Cache-Control': 'no-store' });
 }
 
@@ -634,11 +644,22 @@ async function runScheduledAlerts(env) {
       if (!alert || !isRelevantForPush(alert)) throw new Error('La alerta CAP simulada no superó el filtro de ubicación, vigencia y nivel.');
       const outcome = await sendAlertPush(record, alert, env);
       if (outcome.sent) diagnostics.automationTest.sent++;
+      await env.ALERTS_KV.put(AUTOMATION_TEST_RESULT_KEY, JSON.stringify({
+        requestId: pending.requestId, status: outcome.sent ? 'sent' : 'failed',
+        queuedAt: pending.queuedAt, processedAt: new Date().toISOString(),
+        subscriptions: 1, sent: outcome.sent ? 1 : 0,
+        providerHttpStatus: outcome.status || null,
+      }), { expirationTtl: 7 * 24 * 60 * 60 });
       await env.ALERTS_KV.delete(pendingKey);
     } catch (error) {
       diagnostics.automationTest.failed++;
-      diagnostics.pushErrors.push({ subscriptionId: record.id, phase: 'automation-test', error: String(error?.message || error) });
-      // Se consume la orden para evitar repetir indefinidamente un envío fallido.
+      const message = String(error?.message || error);
+      diagnostics.pushErrors.push({ subscriptionId: record.id, phase: 'automation-test', error: message });
+      await env.ALERTS_KV.put(AUTOMATION_TEST_RESULT_KEY, JSON.stringify({
+        requestId: (() => { try { return JSON.parse(raw).requestId; } catch { return null; } })(),
+        status: 'failed', processedAt: new Date().toISOString(),
+        subscriptions: 1, sent: 0, error: message,
+      }), { expirationTtl: 7 * 24 * 60 * 60 });
       await env.ALERTS_KV.delete(pendingKey);
     }
   }
@@ -750,18 +771,20 @@ export default {
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
       if (q.resource === 'health') {
-        let lastScheduled = null;
+        let lastScheduled = null, automationTest = null;
         if (env.ALERTS_KV) {
           try {
             const raw = await env.ALERTS_KV.get('automation:last-scheduled');
             if (raw) lastScheduled = JSON.parse(raw);
+            const testRaw = await env.ALERTS_KV.get(AUTOMATION_TEST_RESULT_KEY);
+            if (testRaw) automationTest = JSON.parse(testRaw);
           } catch {}
         }
         return json({
           ok: true, service: 'ClimaGo API', time: new Date().toISOString(),
           pushStorageConfigured: Boolean(env.ALERTS_KV),
           pushKeysConfigured: Boolean(env.VAPID_SERVER_PUBLIC_KEY && env.VAPID_SERVER_PRIVATE_KEY),
-          lastScheduled,
+          lastScheduled, automationTest,
         }, 200, { 'Cache-Control': 'no-store' });
       }
 
