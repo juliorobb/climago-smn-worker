@@ -210,7 +210,7 @@ export async function runCapIngestion(env, now = Date.now()) {
     return { status: 'waiting-rate-limit', retryAt: state.retryAt, cursor: state.cursor || 0, total: state.urls?.length || 0 };
   }
 
-  if (!state || state.status === 'complete' || state.status === 'failed' ||
+  if (!state || state.status === 'complete' || state.status === 'failed' || state.status === 'waiting-index' ||
       !Array.isArray(state.urls) || !Array.isArray(state.alerts)) {
     const indexResponse = await fetch(CAP_FEED, {
       headers: { 'User-Agent': 'ClimaGo/1.0' },
@@ -219,7 +219,7 @@ export async function runCapIngestion(env, now = Date.now()) {
     });
     if (indexResponse.status === 429) {
       const retryAt = now + retryAfterSeconds(indexResponse) * 1000;
-      await saveCapIngestState(kv, { status: 'waiting', retryAt, cursor: 0, urls: [], alerts: [], failedDocuments: 0, failureReasons: { index_http_429: 1 }, startedAt: new Date(now).toISOString() });
+      await saveCapIngestState(kv, { status: 'waiting-index', retryAt, cursor: 0, urls: [], alerts: [], failedDocuments: 0, failureReasons: { index_http_429: 1 }, startedAt: new Date(now).toISOString() });
       return { status: 'waiting-rate-limit', retryAt, cursor: 0, total: 0 };
     }
     if (!indexResponse.ok) throw new Error('El índice CAP del SMN respondió HTTP ' + indexResponse.status);
