@@ -215,6 +215,7 @@ async function getAlerts(lat, lon) {
   let downloadedDocuments = 0;
   let failedDocuments = 0;
   let rateLimited = false;
+  const failureReasons = {};
 
   // Lotes limitados: evita procesar cientos de documentos en serie.
   // El índice puede contener más de 200 XML; dos por vez prolongaba demasiado
@@ -230,17 +231,22 @@ async function getAlerts(lat, lon) {
           signal: AbortSignal.timeout(10000),
         });
         if (r.status === 429) return { rateLimited: true, alerts: [] };
-        if (!r.ok) return { failed: true, alerts: [] };
+        if (!r.ok) return { failed: true, reason: 'http_' + r.status, alerts: [] };
         downloadedDocuments++;
         return { alerts: parseCap(await r.text(), lat, lon) };
-      } catch {
-        return { failed: true, alerts: [] };
+      } catch (error) {
+        const reason = ['AbortError', 'TimeoutError'].includes(error?.name) ? 'timeout' : 'network_error';
+        return { failed: true, reason, alerts: [] };
       }
     }));
 
     for (const item of batch) {
       results.push(...item.alerts);
-      if (item.failed) failedDocuments++;
+      if (item.failed) {
+        failedDocuments++;
+        const reason = item.reason || 'unknown';
+        failureReasons[reason] = (failureReasons[reason] || 0) + 1;
+      }
       if (item.rateLimited) rateLimited = true;
     }
     // No seguir descargando documentos una vez que el SMN informa HTTP 429.
@@ -266,6 +272,7 @@ async function getAlerts(lat, lon) {
     attemptedDocuments,
     downloadedDocuments,
     failedDocuments,
+    failureReasons,
     coverageComplete,
     rateLimited,
     status: coverageComplete ? 'complete' : (rateLimited ? 'partial-rate-limited' : 'partial'),
