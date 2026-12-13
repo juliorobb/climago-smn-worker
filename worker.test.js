@@ -183,7 +183,7 @@ test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimi
         status: 200, headers: { 'Content-Type': 'text/html' },
       });
     }
-    return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '60' } });
+    return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '125' } });
   };
   try {
     const result = await getAlerts(-31.42, -64.18);
@@ -196,6 +196,7 @@ test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimi
     assert.equal(result.rateLimited, true);
     assert.equal(result.coverageComplete, false);
     assert.equal(result.status, 'partial-rate-limited');
+    assert.equal(result.retryAfterSeconds, 125);
   } finally {
     globalThis.fetch = originalFetch;
   }
