@@ -200,7 +200,7 @@ function memoryKv() {
 test('la ingesta global procesa por lotes y no publica snapshots parciales', async () => {
   const originalFetch = globalThis.fetch;
   const kv = memoryKv();
-  const urls = Array.from({length: 7}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
+  const urls = Array.from({length: 21}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
   let xmlCalls = 0;
   globalThis.fetch = async url => {
     if (String(url).includes('AR.php')) return new Response('<html>' + urls + '</html>');
@@ -210,16 +210,16 @@ test('la ingesta global procesa por lotes y no publica snapshots parciales', asy
   try {
     const first = await runCapIngestion({ALERTS_KV: kv});
     assert.equal(first.status, 'running');
-    assert.equal(first.cursor, 6);
+    assert.equal(first.cursor, 20);
     assert.equal(await kv.get('cap:snapshot:current'), null);
     const second = await runCapIngestion({ALERTS_KV: kv});
     assert.equal(second.status, 'complete');
-    assert.equal(second.total, 7);
-    assert.equal(second.downloaded, 7);
+    assert.equal(second.total, 21);
+    assert.equal(second.downloaded, 21);
     const snapshot = JSON.parse(await kv.get('cap:snapshot:current'));
     assert.equal(snapshot.coverageComplete, true);
-    assert.equal(snapshot.feedItemsFound, 7);
-    assert.equal(snapshot.alerts.length, 7);
+    assert.equal(snapshot.feedItemsFound, 21);
+    assert.equal(snapshot.alerts.length, 21);
   } finally {
     globalThis.fetch = originalFetch;
   }
