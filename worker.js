@@ -107,6 +107,15 @@ function circleRing(lon, lat, radiusKm, steps = 48) {
   }
   return points;
 }
+export function isValidCapDocument(xml) {
+  const source = String(xml || '');
+  if (!/<(?:[\\w.-]+:)?alert\\b[^>]*>/i.test(source)) return false;
+  const [alert] = parseCap(source, 0, 0);
+  return Boolean(alert &&
+    alert.identifier && alert.sender && alert.sent &&
+    alert.status && alert.msgType && alert.scope);
+}
+
 export function parseCap(xml, lat, lon) {
   const infos = blocks(xml, 'info');
   const out = [];
@@ -243,8 +252,13 @@ export async function getAlerts(lat, lon) {
         });
         if (r.status === 429) return { rateLimited: true, failed: true, reason: 'http_429', retryAfterSeconds: retryAfterSeconds(r), alerts: [] };
         if (!r.ok) return { failed: true, reason: 'http_' + r.status, alerts: [] };
+        const xml = await r.text();
+        const parsed = parseCap(xml, lat, lon);
+        if (!isValidCapDocument(xml) || !parsed.length) {
+          return { failed: true, reason: 'invalid_cap_document', alerts: [] };
+        }
         downloadedDocuments++;
-        return { alerts: parseCap(await r.text(), lat, lon) };
+        return { alerts: parsed };
       } catch (error) {
         const reason = ['AbortError', 'TimeoutError'].includes(error?.name) ? 'timeout' : 'network_error';
         return { failed: true, reason, alerts: [] };
