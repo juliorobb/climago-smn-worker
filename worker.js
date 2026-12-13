@@ -183,7 +183,7 @@ function retryAfterSeconds(response, fallback = 60) {
 
 const CAP_INGEST_STATE_KEY = 'cap:ingest:state';
 const CAP_SNAPSHOT_KEY = 'cap:snapshot:current';
-const CAP_BATCH_SIZE = 6;
+const CAP_BATCH_SIZE = 20;
 const CAP_SNAPSHOT_MAX_BYTES = 20 * 1024 * 1024;
 
 async function readCapSnapshot(kv) {
@@ -717,7 +717,7 @@ export default {
         const data = await getAlerts(lat, lon, env.ALERTS_KV);
         const dataStatus = data.coverageComplete ? 'ok' :
           data.rateLimited ? 'rate_limited' :
-          data.status === 'unavailable' || data.status === 'index-without-xml-links' ? 'unavailable' : 'partial';
+          data.status === 'unavailable' || data.status === 'snapshot-unavailable' || data.status === 'index-without-xml-links' ? 'unavailable' : 'partial';
         const cap = {
           ...data, dataStatus,
           diagnostics: {
