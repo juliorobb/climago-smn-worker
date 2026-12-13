@@ -20,6 +20,7 @@ jobs:
   preview:
     if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview == true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout integration branch
         uses: actions/checkout@v4
@@ -42,3 +43,39 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Diagnose SMN CAP fetch failures from authorized app origin
+        env:
+          PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
+          APP_ORIGIN: https://climago.pages.dev
+        run: |
+          node --input-type=module <<'NODE'
+          const url = new URL(process.env.PREVIEW_URL);
+          url.searchParams.set('resource', 'alerts');
+          url.searchParams.set('lat', '-31.4201');
+          url.searchParams.set('lon', '-64.1888');
+
+          const response = await fetch(url, {
+            headers: {
+              Origin: process.env.APP_ORIGIN,
+              Accept: 'application/json'
+            },
+            signal: AbortSignal.timeout(180000)
+          });
+          const body = await response.json().catch(() => null);
+          const cap = body?.cap;
+          console.log('CLIMAGO_CAP_DIAGNOSTICS=' + JSON.stringify({
+            httpStatus: response.status,
+            testedAt: body?.testedAt ?? null,
+            location: body?.location ?? null,
+            diagnostics: cap?.diagnostics ?? null,
+            failureReasons: cap?.failureReasons ?? null,
+            dataStatus: cap?.dataStatus ?? null,
+            rateLimited: cap?.rateLimited ?? null,
+            coverageComplete: cap?.coverageComplete ?? null,
+            status: cap?.status ?? null,
+            error: body?.error ?? null
+          }, null, 2));
+          if (!response.ok) throw new Error('Preview devolvió HTTP ' + response.status);
+          if (!cap) throw new Error('La respuesta no contiene el objeto CAP esperado');
+          NODE
