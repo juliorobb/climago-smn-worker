@@ -179,6 +179,7 @@ async function getAlerts(lat, lon) {
     ...extra,
   });
 
+  const feedRequestedAt = new Date().toISOString();
   const feedResponse = await fetch(CAP_FEED, {
     headers: { 'User-Agent': 'ClimaGo/1.0' },
     cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
@@ -194,6 +195,9 @@ async function getAlerts(lat, lon) {
   }
   if (!feedResponse.ok) throw new Error('El índice CAP del SMN respondió HTTP ' + feedResponse.status);
 
+  const feedFetchedAt = new Date().toISOString();
+  const feedCacheStatus = feedResponse.headers.get('cf-cache-status') || null;
+  const feedDateHeader = feedResponse.headers.get('date') || null;
   const feed = await feedResponse.text();
   const urls = extractCapUrls(feed);
   if (!urls.length) {
@@ -205,6 +209,8 @@ async function getAlerts(lat, lon) {
       });
     }
     return emptyResult({
+      feedRequestedAt, feedFetchedAt, feedHttpStatus: feedResponse.status,
+      feedCacheStatus, feedDateHeader,
       status: 'index-without-xml-links',
       message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos ni una confirmación oficial de ausencia de avisos.',
     });
@@ -215,6 +221,8 @@ async function getAlerts(lat, lon) {
   let downloadedDocuments = 0;
   let failedDocuments = 0;
   let rateLimited = false;
+  const failedDocumentDetails = [];
+  const documentFetchDiagnostics = [];
 
   // Lotes limitados: evita procesar cientos de documentos en serie.
   // El índice puede contener más de 200 XML; dos por vez prolongaba demasiado
@@ -223,17 +231,46 @@ async function getAlerts(lat, lon) {
   for (let i = 0; i < urls.length; i += batchSize) {
     const batch = await Promise.all(urls.slice(i, i + batchSize).map(async url => {
       attemptedDocuments++;
+      const requestedAt = new Date().toISOString();
+      const started = Date.now();
       try {
         const r = await fetch(url, {
           headers: { 'User-Agent': 'ClimaGo/1.0' },
           cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
           signal: AbortSignal.timeout(10000),
         });
-        if (r.status === 429) return { rateLimited: true, alerts: [] };
-        if (!r.ok) return { failed: true, alerts: [] };
+        const durationMs = Date.now() - started;
+        const detail = {
+          url, requestedAt, completedAt: new Date().toISOString(),
+          httpStatus: r.status, durationMs,
+          cacheStatus: r.headers.get('cf-cache-status') || null,
+          dateHeader: r.headers.get('date') || null,
+        };
+        if (documentFetchDiagnostics.length < 250) documentFetchDiagnostics.push(detail);
+        if (r.status === 429) {
+          if (failedDocumentDetails.length < 100) failedDocumentDetails.push({ ...detail, error: 'HTTP 429 rate limited' });
+          return { rateLimited: true, alerts: [] };
+        }
+        if (!r.ok) {
+          if (failedDocumentDetails.length < 100) failedDocumentDetails.push({ ...detail, error: 'HTTP ' + r.status });
+          return { failed: true, alerts: [] };
+        }
         downloadedDocuments++;
-        return { alerts: parseCap(await r.text(), lat, lon) };
-      } catch {
+        const xml = await r.text();
+        try {
+          return { alerts: parseCap(xml, lat, lon) };
+        } catch (error) {
+          if (failedDocumentDetails.length < 100) failedDocumentDetails.push({ ...detail, error: 'CAP parse: ' + String(error?.message || error) });
+          return { failed: true, alerts: [] };
+        }
+      } catch (error) {
+        const detail = {
+          url, requestedAt, completedAt: new Date().toISOString(),
+          durationMs: Date.now() - started,
+          error: String(error?.name || 'FetchError') + ': ' + String(error?.message || error),
+        };
+        if (failedDocumentDetails.length < 100) failedDocumentDetails.push(detail);
+        if (documentFetchDiagnostics.length < 250) documentFetchDiagnostics.push(detail);
         return { failed: true, alerts: [] };
       }
     }));
@@ -261,11 +298,15 @@ async function getAlerts(lat, lon) {
   return {
     source: 'SMN / CAP',
     generatedAt,
+    feedRequestedAt, feedFetchedAt, feedHttpStatus: feedResponse.status,
+    feedCacheStatus, feedDateHeader,
     location: { lat, lon },
     feedItemsFound: urls.length,
     attemptedDocuments,
     downloadedDocuments,
     failedDocuments,
+    failedDocumentDetails,
+    documentFetchDiagnostics,
     coverageComplete,
     rateLimited,
     status: coverageComplete ? 'complete' : (rateLimited ? 'partial-rate-limited' : 'partial'),
