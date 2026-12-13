@@ -44,6 +44,38 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
+      - name: Populate isolated Preview CAP snapshot
+        env:
+          PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
+          PREVIEW_INGEST_TOKEN: ${{ secrets.PREVIEW_INGEST_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const token = process.env.PREVIEW_INGEST_TOKEN;
+          if (!token) throw new Error('Falta el secreto PREVIEW_INGEST_TOKEN en GitHub Actions.');
+          const endpoint = new URL(process.env.PREVIEW_URL);
+          endpoint.searchParams.set('resource', 'ingest');
+          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+          let complete = false;
+          for (let attempt = 1; attempt <= 30; attempt++) {
+            const response = await fetch(endpoint, {
+              headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+              signal: AbortSignal.timeout(60000)
+            });
+            const result = await response.json().catch(() => null);
+            console.log('CAP_INGEST_STEP=' + JSON.stringify({attempt, httpStatus:response.status, result}));
+            if (!response.ok) throw new Error('Ingest Preview respondió HTTP ' + response.status);
+            if (result?.status === 'complete') { complete = true; break; }
+            if (result?.status === 'failed') throw new Error('La ingesta CAP Preview falló: ' + JSON.stringify(result));
+            if (result?.status === 'waiting-rate-limit') {
+              const wait = Math.max(1000, Math.min(120000, Number(result.retryAt || 0) - Date.now()));
+              await pause(wait);
+            } else {
+              await pause(2000);
+            }
+          }
+          if (!complete) throw new Error('La ingesta CAP Preview no completó dentro del límite de intentos.');
+          NODE
+
       - name: Diagnose SMN CAP fetch failures from authorized app origin
         env:
           PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
