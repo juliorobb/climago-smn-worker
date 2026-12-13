@@ -199,7 +199,7 @@ export async function getAlerts(lat, lon) {
       rateLimited: true,
       status: 'temporarily-limited',
       message: 'El SMN limitó temporalmente la consulta del índice CAP.',
-      retryAfterSeconds: 60,
+      retryAfterSeconds: retryAfterSeconds(feedResponse),
     });
   }
   if (!feedResponse.ok) throw new Error('El índice CAP del SMN respondió HTTP ' + feedResponse.status);
