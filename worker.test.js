@@ -201,3 +201,46 @@ test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimi
     globalThis.fetch = originalFetch;
   }
 });
+
+test('getAlerts respeta Retry-After cuando el índice CAP responde HTTP 429', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response('Rate limited', {
+      status: 429,
+      headers: { 'Retry-After': '125' },
+    });
+  };
+  try {
+    const result = await getAlerts(-31.42, -64.18);
+    assert.equal(calls, 1);
+    assert.equal(result.feedItemsFound, 0);
+    assert.equal(result.attemptedDocuments, 0);
+    assert.equal(result.downloadedDocuments, 0);
+    assert.equal(result.failedDocuments, 0);
+    assert.equal(result.rateLimited, true);
+    assert.equal(result.coverageComplete, false);
+    assert.equal(result.status, 'temporarily-limited');
+    assert.equal(result.retryAfterSeconds, 125);
+    assert.deepEqual(result.alerts, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('un índice sin enlaces XML ni confirmación oficial nunca se interpreta como catálogo vacío', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<html><body>Error temporal</body></html>', {
+    status: 200,
+    headers: { 'Content-Type': 'text/html' },
+  });
+  try {
+    const result = await getAlerts(-31.42, -64.18);
+    assert.equal(result.coverageComplete, false);
+    assert.equal(result.status, 'index-without-xml-links');
+    assert.equal(result.alerts.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
