@@ -161,7 +161,7 @@ export function parseCap(xml, lat, lon) {
   return out;
 }
 
-async function getAlerts(lat, lon) {
+export async function getAlerts(lat, lon) {
   const generatedAt = new Date().toISOString();
   const emptyResult = (extra = {}) => ({
     source: 'SMN / CAP',
@@ -230,7 +230,7 @@ async function getAlerts(lat, lon) {
           cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
           signal: AbortSignal.timeout(10000),
         });
-        if (r.status === 429) return { rateLimited: true, alerts: [] };
+        if (r.status === 429) return { rateLimited: true, failed: true, reason: 'http_429', alerts: [] };
         if (!r.ok) return { failed: true, reason: 'http_' + r.status, alerts: [] };
         downloadedDocuments++;
         return { alerts: parseCap(await r.text(), lat, lon) };
