@@ -326,10 +326,10 @@ export async function getAlerts(lat, lon, kv) {
     };
   }
   const activeForLocation = snapshot.alerts.filter(alert =>
-    (alert.areas || []).some(area => area.geometry && (
-      // La geometría se almacena una vez; el filtrado espacial se calcula al consultar.
-      area.affected === true
-    ))
+    (alert.areas || []).some(area => {
+      const polygons = area.geometry?.coordinates || [];
+      return polygons.some(polygon => polygon.some(ring => insidePolygon(lon, lat, ring)));
+    })
   );
   return {
     ...snapshot, location: { lat, lon },
@@ -613,10 +613,13 @@ async function sendAlertPush(record, alert, env) {
 async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
   if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
+  const ingestion = await runCapIngestion(env);
+  if (ingestion.status !== 'complete') {
+    console.log('Push omitido: ingesta CAP global no completa', JSON.stringify(ingestion));
+    return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
+  }
   const subscriptions = await listSubscriptions(env.ALERTS_KV);
-  if (!subscriptions.length) return { subscriptions: 0, locations: 0, sent: 0 };
-
-  // Una sola consulta CAP por ubicación única, aunque haya varios teléfonos suscriptos allí.
+  if (!subscriptions.length) return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
   const locations = new Map();
   for (const record of subscriptions) {
     if (!validCoordinates(Number(record.lat), Number(record.lon)) || !validSubscription(record.subscription)) continue;
@@ -624,19 +627,9 @@ async function runScheduledAlerts(env) {
     if (!locations.has(key)) locations.set(key, { lat: Number(record.lat), lon: Number(record.lon), records: [] });
     locations.get(key).records.push(record);
   }
-
   let sent = 0;
   for (const location of locations.values()) {
-    const result = await getAlerts(location.lat, location.lon);
-    // No declarar ausencia de riesgo ni enviar avisos automáticos con catálogo incompleto.
-    if (!result.coverageComplete) {
-      console.warn('Push omitido: catálogo CAP incompleto', {
-        lat: location.lat, lon: location.lon,
-        found: result.feedItemsFound, downloaded: result.downloadedDocuments,
-        failed: result.failedDocuments, rateLimited: result.rateLimited,
-      });
-      continue;
-    }
+    const result = await getAlerts(location.lat, location.lon, env.ALERTS_KV);
     const active = result.activeForLocation.filter(alert => isRelevantForPush(alert));
     for (const record of location.records) {
       for (const alert of active) {
@@ -649,7 +642,7 @@ async function runScheduledAlerts(env) {
       }
     }
   }
-  return { subscriptions: subscriptions.length, locations: locations.size, sent };
+  return { ingestion, subscriptions: subscriptions.length, locations: locations.size, sent };
 }
 
 async function officialRadar(q) {
@@ -696,6 +689,15 @@ export default {
       if (q.resource === 'push-test' && request.method === 'POST') return await sendTestPush(request, env);
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
+      if (q.resource === 'ingest' && request.method === 'GET') {
+        const supplied = request.headers.get('Authorization') || '';
+        if (!env.INGEST_TOKEN || supplied !== 'Bearer ' + env.INGEST_TOKEN) {
+          return json({ error: 'No autorizado.' }, 401, { 'Cache-Control': 'no-store' });
+        }
+        const result = await runCapIngestion(env);
+        return json(result, 200, { 'Cache-Control': 'no-store' });
+      }
+
       if (q.resource === 'health') return json({
         ok: true, service: 'ClimaGo API', time: new Date().toISOString(),
         pushStorageConfigured: Boolean(env.ALERTS_KV),
@@ -709,7 +711,7 @@ export default {
         }
         const lat = Number(q.lat), lon = Number(q.lon);
         if (!validCoordinates(lat, lon)) return jsonForOrigin({ error: 'Coordenadas lat/lon inválidas.' }, 400, request, env);
-        const data = await getAlerts(lat, lon);
+        const data = await getAlerts(lat, lon, env.ALERTS_KV);
         const dataStatus = data.coverageComplete ? 'ok' :
           data.rateLimited ? 'rate_limited' :
           data.status === 'unavailable' || data.status === 'index-without-xml-links' ? 'unavailable' : 'partial';
