@@ -202,6 +202,30 @@ test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimi
   }
 });
 
+test('getAlerts conserva la causa técnica de errores de red sin exponer URLs', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) {
+      return new Response('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/test-alert.xml</link></item></channel></rss>', {status:200});
+    }
+    const cause = Object.assign(new Error('connection reset'), {code:'ECONNRESET'});
+    throw new TypeError('fetch failed https://ssl.smn.gob.ar/CAP/private-alert.xml?token=secret', {cause});
+  };
+  try {
+    const result = await getAlerts(-31.42, -64.18);
+    assert.equal(result.failedDocuments, 1);
+    assert.deepEqual(result.failureReasons, {network_error:1});
+    assert.deepEqual(result.failureDiagnostics, {
+      'TypeError|Error|ECONNRESET|fetch failed [url]': 1,
+    });
+    assert.equal(JSON.stringify(result.failureDiagnostics).includes('secret'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('getAlerts respeta Retry-After cuando el índice CAP responde HTTP 429', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
