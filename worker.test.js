@@ -139,3 +139,36 @@ test('recognizes an empty official SMN RSS channel with a valid build date as no
   const emptyUnofficialFeed = '<rss><channel><title>Noticias</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>';
   assert.equal(isExplicitNoAlertsFeed(emptyUnofficialFeed), false);
 });
+
+test('CAP lifecycle and Push selection work together: superseded and cancelled alerts never reach delivery', () => {
+  const oldAlert = {
+    ...base, identifier: 'old-push-alert', msgType: 'Alert',
+    references: undefined,
+  };
+  const updatedAlert = {
+    ...base, identifier: 'new-push-alert', msgType: 'Update',
+    references: 'smn.gob.ar,old-push-alert,2026-11-15T13:00:00Z',
+    parameters: [{ name: 'SAT_COLOR', value: 'Naranja' }],
+  };
+  const currentAfterUpdate = currentCapAlerts([oldAlert, updatedAlert], NOW);
+  assert.deepEqual(currentAfterUpdate.map(alert => alert.identifier), ['new-push-alert']);
+  assert.deepEqual(currentAfterUpdate.filter(alert => isRelevantForPush(alert, NOW)).map(alert => alert.identifier), ['new-push-alert']);
+
+  const cancel = {
+    identifier: 'cancel-push-alert', status: 'Actual', msgType: 'Cancel', scope: 'Public',
+    references: 'smn.gob.ar,new-push-alert,2026-11-15T14:00:00Z',
+  };
+  const currentAfterCancel = currentCapAlerts([oldAlert, updatedAlert, cancel], NOW);
+  assert.deepEqual(currentAfterCancel.filter(alert => isRelevantForPush(alert, NOW)), []);
+});
+
+test('expired CAP alert is excluded before Push eligibility is evaluated', () => {
+  const expired = {
+    ...base, identifier: 'expired-push-alert',
+    parameters: [{ name: 'SAT_COLOR', value: 'Naranja' }],
+    expires: '2026-11-15T14:59:00Z',
+  };
+  const current = currentCapAlerts([expired], NOW);
+  assert.deepEqual(current, []);
+  assert.equal(isRelevantForPush(expired, NOW), false);
+});
