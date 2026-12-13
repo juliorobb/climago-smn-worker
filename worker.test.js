@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts, runCapIngestion } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -173,133 +173,120 @@ test('expired CAP alert is excluded before Push eligibility is evaluated', () =>
   assert.equal(isRelevantForPush(expired, NOW), false);
 });
 
-test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimited', async () => {
+
+const capXml = (id = 'smn-fixture') => `<?xml version="1.0"?>
+<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>${id}</identifier><sender>smn.gob.ar</sender>
+  <sent>2026-12-13T10:00:00-03:00</sent><status>Actual</status>
+  <msgType>Alert</msgType><scope>Public</scope>
+  <info><event>Tormentas</event><headline>Alerta naranja</headline>
+    <effective>2026-12-13T10:00:00-03:00</effective><expires>2026-12-14T10:00:00-03:00</expires>
+    <urgency>Expected</urgency><certainty>Likely</certainty>
+    <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
+    <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
+  </info>
+</alert>`;
+
+function memoryKv() {
+  const values = new Map();
+  return {
+    async get(key) { return values.get(key) ?? null; },
+    async put(key, value) { values.set(key, String(value)); },
+    async delete(key) { values.delete(key); },
+    values,
+  };
+}
+
+test('la ingesta global procesa por lotes y no publica snapshots parciales', async () => {
   const originalFetch = globalThis.fetch;
-  let calls = 0;
+  const kv = memoryKv();
+  const urls = Array.from({length: 7}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
+  let xmlCalls = 0;
   globalThis.fetch = async url => {
-    calls++;
-    if (calls === 1) {
-      return new Response('<html><a href="/CAP/test-alert.xml">CAP</a></html>', {
-        status: 200, headers: { 'Content-Type': 'text/html' },
-      });
-    }
-    return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '125' } });
+    if (String(url).includes('AR.php')) return new Response('<html>' + urls + '</html>');
+    xmlCalls++;
+    return new Response(capXml('doc-' + xmlCalls), {status: 200});
   };
   try {
-    const result = await getAlerts(-31.42, -64.18);
-    assert.equal(calls, 2);
-    assert.equal(result.feedItemsFound, 1);
-    assert.equal(result.attemptedDocuments, 1);
-    assert.equal(result.downloadedDocuments, 0);
-    assert.equal(result.failedDocuments, 1);
-    assert.deepEqual(result.failureReasons, { http_429: 1 });
-    assert.equal(result.rateLimited, true);
-    assert.equal(result.coverageComplete, false);
-    assert.equal(result.status, 'partial-rate-limited');
-    assert.equal(result.retryAfterSeconds, 125);
+    const first = await runCapIngestion({ALERTS_KV: kv});
+    assert.equal(first.status, 'running');
+    assert.equal(first.cursor, 6);
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const second = await runCapIngestion({ALERTS_KV: kv});
+    assert.equal(second.status, 'complete');
+    assert.equal(second.total, 7);
+    assert.equal(second.downloaded, 7);
+    const snapshot = JSON.parse(await kv.get('cap:snapshot:current'));
+    assert.equal(snapshot.coverageComplete, true);
+    assert.equal(snapshot.feedItemsFound, 7);
+    assert.equal(snapshot.alerts.length, 7);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('getAlerts conserva la causa técnica de errores de red sin exponer URLs', async () => {
+test('un HTTP 429 pausa el cursor y reanuda el mismo documento después de Retry-After', async () => {
   const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => {
-    calls++;
-    if (calls === 1) {
-      return new Response('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/test-alert.xml</link></item></channel></rss>', {status:200});
-    }
-    const cause = Object.assign(new Error('connection reset'), {code:'ECONNRESET'});
-    throw new TypeError('fetch failed https://ssl.smn.gob.ar/CAP/private-alert.xml?token=secret', {cause});
+  const kv = memoryKv();
+  let xmlCalls = 0;
+  globalThis.fetch = async url => {
+    if (String(url).includes('AR.php')) return new Response('<a href="/CAP/one.xml">one</a>');
+    xmlCalls++;
+    if (xmlCalls === 1) return new Response('Rate limited', {status:429, headers:{'Retry-After':'2'}});
+    return new Response(capXml('after-retry'), {status:200});
   };
   try {
-    const result = await getAlerts(-31.42, -64.18);
-    assert.equal(result.failedDocuments, 1);
-    assert.deepEqual(result.failureReasons, {network_error:1});
-    assert.deepEqual(result.failureDiagnostics, {
-      'TypeError|Error|ECONNRESET|fetch failed [url]': 1,
-    });
-    assert.equal(JSON.stringify(result.failureDiagnostics).includes('secret'), false);
+    const first = await runCapIngestion({ALERTS_KV:kv});
+    assert.equal(first.status, 'waiting-rate-limit');
+    assert.equal(first.cursor, 0);
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const early = await runCapIngestion({ALERTS_KV:kv}, Date.now() + 1000);
+    assert.equal(early.status, 'waiting-rate-limit');
+    assert.equal(xmlCalls, 1);
+    const resumed = await runCapIngestion({ALERTS_KV:kv}, Date.now() + 3000);
+    assert.equal(resumed.status, 'complete');
+    assert.equal(xmlCalls, 2);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('getAlerts respeta Retry-After cuando el índice CAP responde HTTP 429', async () => {
+test('un fallo de un XML impide publicar el catálogo como completo', async () => {
   const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => {
-    calls++;
-    return new Response('Rate limited', {
-      status: 429,
-      headers: { 'Retry-After': '125' },
-    });
+  const kv = memoryKv();
+  globalThis.fetch = async url => {
+    if (String(url).includes('AR.php')) return new Response('<a href="/CAP/bad.xml">bad</a>');
+    return new Response('<html>gateway</html>', {status:200});
   };
   try {
-    const result = await getAlerts(-31.42, -64.18);
-    assert.equal(calls, 1);
-    assert.equal(result.feedItemsFound, 0);
-    assert.equal(result.attemptedDocuments, 0);
-    assert.equal(result.downloadedDocuments, 0);
-    assert.equal(result.failedDocuments, 0);
-    assert.equal(result.rateLimited, true);
-    assert.equal(result.coverageComplete, false);
-    assert.equal(result.status, 'temporarily-limited');
-    assert.equal(result.retryAfterSeconds, 125);
-    assert.deepEqual(result.alerts, []);
+    const result = await runCapIngestion({ALERTS_KV:kv});
+    assert.equal(result.status, 'failed');
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const state = JSON.parse(await kv.get('cap:ingest:state'));
+    assert.equal(state.failedDocuments, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('un índice sin enlaces XML ni confirmación oficial nunca se interpreta como catálogo vacío', async () => {
+test('la consulta de alertas filtra por geometría del snapshot sin consultar al SMN', async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response('<html><body>Error temporal</body></html>', {
-    status: 200,
-    headers: { 'Content-Type': 'text/html' },
-  });
+  const kv = memoryKv();
+  const [alert] = parseCap(capXml('cordoba-alert'), -31.42, -64.18);
+  await kv.put('cap:snapshot:current', JSON.stringify({
+    source:'SMN / CAP', generatedAt:'2026-12-13T10:00:00Z',
+    completedAt:'2026-12-13T10:01:00Z', feedItemsFound:1,
+    attemptedDocuments:1, downloadedDocuments:1, failedDocuments:0,
+    coverageComplete:true, status:'complete', alerts:[alert],
+  }));
+  globalThis.fetch = async () => { throw new Error('La consulta no debe llamar al SMN'); };
   try {
-    const result = await getAlerts(-31.42, -64.18);
-    assert.equal(result.coverageComplete, false);
-    assert.equal(result.status, 'index-without-xml-links');
-    assert.equal(result.alerts.length, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('valida la estructura mínima de un documento CAP y rechaza HTML con HTTP 200', () => {
-  const valid = `<?xml version="1.0"?>
-  <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
-    <identifier>smn-valid-001</identifier><sender>smn.gob.ar</sender>
-    <sent>2026-11-16T10:00:00-03:00</sent><status>Actual</status>
-    <msgType>Alert</msgType><scope>Public</scope>
-    <info><event>Tormentas</event><headline>Alerta naranja</headline></info>
-  </alert>`;
-  assert.equal(isValidCapDocument(valid), true);
-  assert.equal(isValidCapDocument('<html><body>Servicio no disponible</body></html>'), false);
-  assert.equal(isValidCapDocument('<alert><identifier>sin campos mínimos</identifier></alert>'), false);
-});
-
-test('un documento HTTP 200 que no es CAP cuenta como fallo y nunca completa cobertura', async () => {
-  const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => {
-    calls++;
-    if (calls === 1) return new Response('<html><a href="/CAP/not-cap.xml">CAP</a></html>', {status:200});
-    return new Response('<html><body>Gateway error</body></html>', {status:200});
-  };
-  try {
-    const result = await getAlerts(-31.42, -64.18);
-    assert.equal(result.feedItemsFound, 1);
-    assert.equal(result.attemptedDocuments, 1);
-    assert.equal(result.downloadedDocuments, 0);
-    assert.equal(result.failedDocuments, 1);
-    assert.deepEqual(result.failureReasons, {invalid_cap_document:1});
-    assert.equal(result.coverageComplete, false);
-    assert.equal(result.status, 'partial');
-    assert.deepEqual(result.alerts, []);
+    const result = await getAlerts(-31.42, -64.18, kv);
+    assert.equal(result.coverageComplete, true);
+    assert.equal(result.activeForLocation.length, 1);
+    assert.equal(result.activeForLocation[0].identifier, 'cordoba-alert');
+    const outside = await getAlerts(-34.60, -58.38, kv);
+    assert.equal(outside.activeForLocation.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }
