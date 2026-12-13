@@ -161,6 +161,16 @@ export function parseCap(xml, lat, lon) {
   return out;
 }
 
+function retryAfterSeconds(response, fallback = 60) {
+  const raw = response.headers.get('Retry-After');
+  if (!raw) return fallback;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(3600, Math.ceil(seconds));
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) return Math.min(3600, Math.max(0, Math.ceil((date - Date.now()) / 1000)));
+  return fallback;
+}
+
 export async function getAlerts(lat, lon) {
   const generatedAt = new Date().toISOString();
   const emptyResult = (extra = {}) => ({
@@ -215,6 +225,7 @@ export async function getAlerts(lat, lon) {
   let downloadedDocuments = 0;
   let failedDocuments = 0;
   let rateLimited = false;
+  let retryAfter = 60;
   const failureReasons = {};
 
   // Lotes limitados: evita procesar cientos de documentos en serie.
@@ -230,7 +241,7 @@ export async function getAlerts(lat, lon) {
           cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
           signal: AbortSignal.timeout(10000),
         });
-        if (r.status === 429) return { rateLimited: true, failed: true, reason: 'http_429', alerts: [] };
+        if (r.status === 429) return { rateLimited: true, failed: true, reason: 'http_429', retryAfterSeconds: retryAfterSeconds(r), alerts: [] };
         if (!r.ok) return { failed: true, reason: 'http_' + r.status, alerts: [] };
         downloadedDocuments++;
         return { alerts: parseCap(await r.text(), lat, lon) };
@@ -247,7 +258,7 @@ export async function getAlerts(lat, lon) {
         const reason = item.reason || 'unknown';
         failureReasons[reason] = (failureReasons[reason] || 0) + 1;
       }
-      if (item.rateLimited) rateLimited = true;
+      if (item.rateLimited) { rateLimited = true; retryAfter = Math.max(retryAfter, item.retryAfterSeconds || 60); }
     }
     // No seguir descargando documentos una vez que el SMN informa HTTP 429.
     if (rateLimited) break;
@@ -278,7 +289,7 @@ export async function getAlerts(lat, lon) {
     status: coverageComplete ? 'complete' : (rateLimited ? 'partial-rate-limited' : 'partial'),
     alerts: unique,
     activeForLocation: unique.filter(a => a.affectsLocation),
-    ...(rateLimited ? { retryAfterSeconds: 60 } : {}),
+    ...(rateLimited ? { retryAfterSeconds: retryAfter } : {}),
   };
 }
 
