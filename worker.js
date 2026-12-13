@@ -236,6 +236,7 @@ export async function getAlerts(lat, lon) {
   let rateLimited = false;
   let retryAfter = 60;
   const failureReasons = {};
+  const failureDiagnostics = {};
 
   // Lotes limitados: evita procesar cientos de documentos en serie.
   // El índice puede contener más de 200 XML; dos por vez prolongaba demasiado
@@ -261,7 +262,18 @@ export async function getAlerts(lat, lon) {
         return { alerts: parsed };
       } catch (error) {
         const reason = ['AbortError', 'TimeoutError'].includes(error?.name) ? 'timeout' : 'network_error';
-        return { failed: true, reason, alerts: [] };
+        const cause = error?.cause;
+        const safeName = String(error?.name || 'UnknownError').slice(0, 48);
+        const safeCauseName = String(cause?.name || '').slice(0, 48);
+        const safeCode = /^[a-z0-9_]{1,48}$/i.test(String(cause?.code || ''))
+          ? String(cause.code) : '';
+        const safeMessage = String(error?.message || '')
+          .replace(/https?:\/\/[^\s"'<>]+/gi, '[url]')
+          .replace(/[\r\n\t]+/g, ' ')
+          .slice(0, 160);
+        const signature = [safeName, safeCauseName, safeCode, safeMessage]
+          .filter(Boolean).join('|').slice(0, 280) || 'unknown';
+        return { failed: true, reason, diagnostic: signature, alerts: [] };
       }
     }));
 
@@ -271,6 +283,9 @@ export async function getAlerts(lat, lon) {
         failedDocuments++;
         const reason = item.reason || 'unknown';
         failureReasons[reason] = (failureReasons[reason] || 0) + 1;
+        if (item.diagnostic) {
+          failureDiagnostics[item.diagnostic] = (failureDiagnostics[item.diagnostic] || 0) + 1;
+        }
       }
       if (item.rateLimited) { rateLimited = true; retryAfter = Math.max(retryAfter, item.retryAfterSeconds || 60); }
     }
@@ -298,6 +313,7 @@ export async function getAlerts(lat, lon) {
     downloadedDocuments,
     failedDocuments,
     failureReasons,
+    failureDiagnostics,
     coverageComplete,
     rateLimited,
     status: coverageComplete ? 'complete' : (rateLimited ? 'partial-rate-limited' : 'partial'),
