@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed, getAlerts } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -171,4 +171,32 @@ test('expired CAP alert is excluded before Push eligibility is evaluated', () =>
   const current = currentCapAlerts([expired], NOW);
   assert.deepEqual(current, []);
   assert.equal(isRelevantForPush(expired, NOW), false);
+});
+
+test('getAlerts contabiliza HTTP 429 como fallo de documento y conserva rateLimited', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async url => {
+    calls++;
+    if (calls === 1) {
+      return new Response('<html><a href="/CAP/test-alert.xml">CAP</a></html>', {
+        status: 200, headers: { 'Content-Type': 'text/html' },
+      });
+    }
+    return new Response('Rate limited', { status: 429, headers: { 'Retry-After': '60' } });
+  };
+  try {
+    const result = await getAlerts(-31.42, -64.18);
+    assert.equal(calls, 2);
+    assert.equal(result.feedItemsFound, 1);
+    assert.equal(result.attemptedDocuments, 1);
+    assert.equal(result.downloadedDocuments, 0);
+    assert.equal(result.failedDocuments, 1);
+    assert.deepEqual(result.failureReasons, { http_429: 1 });
+    assert.equal(result.rateLimited, true);
+    assert.equal(result.coverageComplete, false);
+    assert.equal(result.status, 'partial-rate-limited');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
