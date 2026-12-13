@@ -109,7 +109,7 @@ function circleRing(lon, lat, radiusKm, steps = 48) {
 }
 export function isValidCapDocument(xml) {
   const source = String(xml || '');
-  if (!/<(?:[\\w.-]+:)?alert\\b[^>]*>/i.test(source)) return false;
+  if (!/<(?:[\w.-]+:)?alert\b[^>]*>/i.test(source)) return false;
   const [alert] = parseCap(source, 0, 0);
   return Boolean(alert &&
     alert.identifier && alert.sender && alert.sent &&
