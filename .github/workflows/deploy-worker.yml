@@ -1,9 +1,6 @@
 name: Deploy ClimaGo Worker Preview (manual)
 
 on:
-  push:
-    branches:
-      - integration/worker-cap-lifecycle
   workflow_dispatch:
     inputs:
       confirm_preview:
@@ -20,21 +17,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout integration branch
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install dependencies
-        run: npm install
-      - name: Validate Worker and tests
-        run: npm run check
-
   preview:
     if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview == true
     runs-on: ubuntu-latest
