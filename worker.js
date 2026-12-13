@@ -325,15 +325,18 @@ export async function getAlerts(lat, lon, kv) {
       dataStatus: 'unavailable',
     };
   }
-  const activeForLocation = snapshot.alerts.filter(alert =>
-    (alert.areas || []).some(area => {
+  const alerts = snapshot.alerts.map(alert => {
+    const areas = (alert.areas || []).map(area => {
       const polygons = area.geometry?.coordinates || [];
-      return polygons.some(polygon => polygon.some(ring => insidePolygon(lon, lat, ring)));
-    })
-  );
+      const affected = polygons.some(polygon => polygon.some(ring => insidePolygon(lon, lat, ring)));
+      return { ...area, affected };
+    });
+    return { ...alert, areas, affectsLocation: areas.some(area => area.affected) };
+  });
+  const activeForLocation = alerts.filter(alert => alert.affectsLocation);
   return {
     ...snapshot, location: { lat, lon },
-    alerts: snapshot.alerts, activeForLocation,
+    alerts, activeForLocation,
     attemptedDocuments: snapshot.attemptedDocuments,
     downloadedDocuments: snapshot.downloadedDocuments,
     failedDocuments: snapshot.failedDocuments,
