@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isExplicitNoAlertsFeed, getAlerts } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -240,6 +240,42 @@ test('un índice sin enlaces XML ni confirmación oficial nunca se interpreta co
     assert.equal(result.coverageComplete, false);
     assert.equal(result.status, 'index-without-xml-links');
     assert.equal(result.alerts.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('valida la estructura mínima de un documento CAP y rechaza HTML con HTTP 200', () => {
+  const valid = `<?xml version="1.0"?>
+  <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+    <identifier>smn-valid-001</identifier><sender>smn.gob.ar</sender>
+    <sent>2026-11-16T10:00:00-03:00</sent><status>Actual</status>
+    <msgType>Alert</msgType><scope>Public</scope>
+    <info><event>Tormentas</event><headline>Alerta naranja</headline></info>
+  </alert>`;
+  assert.equal(isValidCapDocument(valid), true);
+  assert.equal(isValidCapDocument('<html><body>Servicio no disponible</body></html>'), false);
+  assert.equal(isValidCapDocument('<alert><identifier>sin campos mínimos</identifier></alert>'), false);
+});
+
+test('un documento HTTP 200 que no es CAP cuenta como fallo y nunca completa cobertura', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) return new Response('<html><a href="/CAP/not-cap.xml">CAP</a></html>', {status:200});
+    return new Response('<html><body>Gateway error</body></html>', {status:200});
+  };
+  try {
+    const result = await getAlerts(-31.42, -64.18);
+    assert.equal(result.feedItemsFound, 1);
+    assert.equal(result.attemptedDocuments, 1);
+    assert.equal(result.downloadedDocuments, 0);
+    assert.equal(result.failedDocuments, 1);
+    assert.deepEqual(result.failureReasons, {invalid_cap_document:1});
+    assert.equal(result.coverageComplete, false);
+    assert.equal(result.status, 'partial');
+    assert.deepEqual(result.alerts, []);
   } finally {
     globalThis.fetch = originalFetch;
   }
