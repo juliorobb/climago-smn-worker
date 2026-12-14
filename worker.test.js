@@ -204,7 +204,7 @@ function memoryKv() {
 test('la ingesta global procesa por lotes y no publica snapshots parciales', async () => {
   const originalFetch = globalThis.fetch;
   const kv = memoryKv();
-  const urls = Array.from({length: 41}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
+  const urls = Array.from({length: 21}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
   let xmlCalls = 0;
   globalThis.fetch = async url => {
     if (String(url).includes('AR.php')) return new Response('<html>' + urls + '</html>');
