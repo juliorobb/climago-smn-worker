@@ -1,6 +1,13 @@
-name: Deploy ClimaGo Worker Preview (manual)
+name: Deploy ClimaGo Worker Preview
 
 on:
+  push:
+    branches: [integration/worker-cap-lifecycle]
+    paths:
+      - "worker.js"
+      - "worker.test.js"
+      - "wrangler.toml"
+      - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
     inputs:
       confirm_preview:
@@ -18,7 +25,7 @@ concurrency:
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview == true
+    if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirm_preview == true))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
