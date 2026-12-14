@@ -44,6 +44,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
+      - name: Apply ingestion secret to this branch Preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_INGEST_TOKEN: ${{ secrets.PREVIEW_INGEST_TOKEN }}
+        run: |
+          if [ -z "$PREVIEW_INGEST_TOKEN" ]; then
+            echo "Falta PREVIEW_INGEST_TOKEN en GitHub Actions."
+            exit 1
+          fi
+          printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration/worker-cap-lifecycle
+
       - name: Populate isolated Preview CAP snapshot
         env:
           PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
