@@ -204,7 +204,7 @@ function memoryKv() {
 test('la ingesta global procesa por lotes y no publica snapshots parciales', async () => {
   const originalFetch = globalThis.fetch;
   const kv = memoryKv();
-  const urls = Array.from({length: 21}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
+  const urls = Array.from({length: 41}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
   let xmlCalls = 0;
   globalThis.fetch = async url => {
     if (String(url).includes('AR.php')) return new Response('<html>' + urls + '</html>');
@@ -332,8 +332,8 @@ test('recorrido automático completo: CAP oficial simulado → snapshot → filt
   let pushRequests = 0;
   globalThis.fetch = async url => {
     const target = String(url);
-    if (target.includes('AR.php')) return new Response('<html><a href="/CAP/e2e.xml">doc</a></html>');
-    if (target.includes('/CAP/e2e.xml')) return new Response(xml, {status:200});
+    if (target.includes('AR.php')) return new Response('<html>' + Array.from({length:41}, (_, i) => '<a href="/CAP/e2e-'+i+'.xml">doc</a>').join('') + '</html>');
+    if (/\/CAP\/e2e-\d+\.xml$/.test(target)) return new Response(xml, {status:200});
     if (target === endpoint) { pushRequests++; return new Response('', {status:201}); }
     throw new Error('Solicitud inesperada en la prueba E2E: '+target);
   };
@@ -346,7 +346,7 @@ test('recorrido automático completo: CAP oficial simulado → snapshot → filt
     };
     const result = await runScheduledAlerts(env);
     assert.equal(result.ingestion.status, 'complete');
-    assert.equal(result.ingestion.downloaded, 1);
+    assert.equal(result.ingestion.downloaded, 41);
     assert.equal(result.subscriptions, 1);
     assert.equal(result.locations, 1);
     assert.equal(result.sent, 1);
@@ -355,6 +355,7 @@ test('recorrido automático completo: CAP oficial simulado → snapshot → filt
     assert.ok(history[identifier], 'el identificador debe persistirse para deduplicar');
     const second = await runScheduledAlerts(env);
     assert.equal(second.ingestion.status, 'complete');
+    assert.equal(second.ingestion.downloaded, 41);
     assert.equal(second.sent, 0);
     assert.equal(pushRequests, 1, 'el mismo aviso no debe enviarse dos veces');
   } finally {
