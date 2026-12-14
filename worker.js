@@ -616,8 +616,15 @@ async function sendAlertPush(record, alert, env) {
 export async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
   if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
-  const ingestion = await runCapIngestion(env);
-  if (ingestion.status !== 'complete') {
+  // Completa todos los lotes posibles en esta ejecución Cron. Si el SMN aplica
+  // rate limit, conserva el cursor y continúa en el siguiente Cron sin publicar
+  // snapshots parciales ni enviar avisos desde una ingesta incompleta.
+  let ingestion;
+  for (let batch = 0; batch < 10; batch++) {
+    ingestion = await runCapIngestion(env);
+    if (ingestion.status !== 'running') break;
+  }
+  if (ingestion?.status !== 'complete') {
     console.log('Push omitido: ingesta CAP global no completa', JSON.stringify(ingestion));
     return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
   }
