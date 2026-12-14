@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts, runCapIngestion } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts, runCapIngestion, runScheduledAlerts } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -193,6 +193,10 @@ function memoryKv() {
     async get(key) { return values.get(key) ?? null; },
     async put(key, value) { values.set(key, String(value)); },
     async delete(key) { values.delete(key); },
+    async list({prefix = '', limit = 1000} = {}) {
+      const keys = [...values.keys()].filter(key => key.startsWith(prefix)).slice(0, limit).map(name => ({name}));
+      return {keys, list_complete: true, cursor: undefined};
+    },
     values,
   };
 }
@@ -287,6 +291,72 @@ test('la consulta de alertas filtra por geometría del snapshot sin consultar al
     assert.equal(result.activeForLocation[0].identifier, 'cordoba-alert');
     const outside = await getAlerts(-34.60, -58.38, kv);
     assert.equal(outside.activeForLocation.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test('recorrido automático completo: CAP oficial simulado → snapshot → filtro Córdoba → Push → deduplicación', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  const now = Date.now();
+  const iso = value => new Date(value).toISOString();
+  const identifier = 'smn-e2e-' + now;
+  const xml = `<?xml version="1.0"?>
+  <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+    <identifier>${identifier}</identifier><sender>smn.gob.ar</sender>
+    <sent>${iso(now)}</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope>
+    <info><event>Tormentas</event><headline>Alerta naranja por tormentas</headline>
+      <description>Prueba automatizada del circuito ClimaGo.</description>
+      <severity>Severe</severity><urgency>Immediate</urgency><certainty>Likely</certainty>
+      <effective>${iso(now-60000)}</effective><expires>${iso(now+3600000)}</expires>
+      <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
+      <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
+    </info>
+  </alert>`;
+  const endpoint = 'https://push.example.test/subscription/e2e';
+  const b64url = bytes => Buffer.from(bytes).toString('base64url');
+  const vapidPair = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, true, ['sign','verify']);
+  const vapidJwk = await crypto.subtle.exportKey('jwk', vapidPair.privateKey);
+  const vapidPublicKey = new Uint8Array(65);
+  vapidPublicKey[0] = 4;
+  vapidPublicKey.set(Buffer.from(vapidJwk.x, 'base64url'), 1);
+  vapidPublicKey.set(Buffer.from(vapidJwk.y, 'base64url'), 33);
+  const subPair = await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
+  const subPublicKey = await crypto.subtle.exportKey('raw', subPair.publicKey);
+  const subscription = {endpoint, keys:{p256dh:b64url(new Uint8Array(subPublicKey)), auth:b64url(crypto.getRandomValues(new Uint8Array(16)))}};
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  const id = [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  await kv.put('subscription:'+id, JSON.stringify({id, subscription, lat:-31.42, lon:-64.18, locationName:'Córdoba'}));
+  let pushRequests = 0;
+  globalThis.fetch = async url => {
+    const target = String(url);
+    if (target.includes('AR.php')) return new Response('<html><a href="/CAP/e2e.xml">doc</a></html>');
+    if (target.includes('/CAP/e2e.xml')) return new Response(xml, {status:200});
+    if (target === endpoint) { pushRequests++; return new Response('', {status:201}); }
+    throw new Error('Solicitud inesperada en la prueba E2E: '+target);
+  };
+  try {
+    const env = {
+      ALERTS_KV:kv,
+      VAPID_SUBJECT:'mailto:test@climago.app',
+      VAPID_SERVER_PUBLIC_KEY:b64url(vapidPublicKey),
+      VAPID_SERVER_PRIVATE_KEY:vapidJwk.d,
+    };
+    const result = await runScheduledAlerts(env);
+    assert.equal(result.ingestion.status, 'complete');
+    assert.equal(result.ingestion.downloaded, 1);
+    assert.equal(result.subscriptions, 1);
+    assert.equal(result.locations, 1);
+    assert.equal(result.sent, 1);
+    assert.equal(pushRequests, 1);
+    const history = JSON.parse(await kv.get('sent:'+id));
+    assert.ok(history[identifier], 'el identificador debe persistirse para deduplicar');
+    const second = await runScheduledAlerts(env);
+    assert.equal(second.ingestion.status, 'complete');
+    assert.equal(second.sent, 0);
+    assert.equal(pushRequests, 1, 'el mismo aviso no debe enviarse dos veces');
   } finally {
     globalThis.fetch = originalFetch;
   }
