@@ -54,7 +54,7 @@ jobs:
             echo "Falta PREVIEW_INGEST_TOKEN en GitHub Actions."
             exit 1
           fi
-          printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration/worker-cap-lifecycle
+          printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration-worker-cap-lifecycle
 
       - name: Populate isolated Preview CAP snapshot
         env:
