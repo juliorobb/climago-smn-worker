@@ -613,7 +613,7 @@ async function sendAlertPush(record, alert, env) {
   return { sent: true, status: response.status };
 }
 
-async function runScheduledAlerts(env) {
+export async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
   if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
   const ingestion = await runCapIngestion(env);
