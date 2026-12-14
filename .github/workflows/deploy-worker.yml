@@ -54,11 +54,18 @@ jobs:
             echo "Falta PREVIEW_INGEST_TOKEN en GitHub Actions."
             exit 1
           fi
-          printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration-worker-cap-lifecycle
+          output=$(printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration-worker-cap-lifecycle 2>&1) || { echo "$output"; exit 1; }
+          echo "$output"
+          preview_url=$(printf '%s\n' "$output" | grep -oE 'https://[^ ]+workers\.dev' | tail -n 1)
+          if [ -z "$preview_url" ]; then
+            echo "No se pudo obtener la URL del Preview que recibió INGEST_TOKEN."
+            exit 1
+          fi
+          echo "PREVIEW_URL=$preview_url" >> "$GITHUB_ENV"
+          echo "Se usará el despliegue Preview que recibió el secreto."
 
       - name: Populate isolated Preview CAP snapshot
         env:
-          PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
           PREVIEW_INGEST_TOKEN: ${{ secrets.PREVIEW_INGEST_TOKEN }}
         run: |
           node --input-type=module <<'NODE'
@@ -90,7 +97,6 @@ jobs:
 
       - name: Diagnose SMN CAP fetch failures from authorized app origin
         env:
-          PREVIEW_URL: https://integration-worker-cap-lifecycle-climago-smn.juliorobbles01.workers.dev
           APP_ORIGIN: https://climago.pages.dev
         run: |
           node --input-type=module <<'NODE'
