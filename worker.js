@@ -27,6 +27,28 @@ function blocks(xml, tag) {
   const re = new RegExp(`<(?:[\\w.-]+:)?${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${tag}\\s*>`, 'gi');
   return [...xml.matchAll(re)].map(m => m[1]);
 }
+export function isExplicitNoAlertsFeed(feed) {
+  const source = String(feed || '');
+  const text = decodeXml(source)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (text.includes('sin avisos meteorologicos') ||
+      text.includes('no se han emitido avisos meteorologicos')) return true;
+
+  // El RSS oficial puede representar “sin avisos” con un canal válido vacío,
+  // sin <item>, pero con título institucional y lastBuildDate verificable.
+  const normalizedSource = source.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const officialChannel = /<rss\b/i.test(source) &&
+    /<channel\b/i.test(source) &&
+    /<title>\s*Ultimos Avisos publicados por el Servicio Meteorologico Nacional/i.test(normalizedSource);
+  const hasItems = /<item\b/i.test(source);
+  const buildDate = source.match(/<(?:lastBuildDate|pubDate)>\s*([^<]+)\s*<\//i)?.[1]?.trim();
+  return officialChannel && !hasItems && Boolean(buildDate) && Number.isFinite(Date.parse(buildDate));
+}
+
 function extractCapUrls(feed) {
   const candidates = [];
   const attributes = /(?:href|url)[ \t\r\n]*=[ \t\r\n]*["']([^"']+)["']/gi;
@@ -85,6 +107,15 @@ function circleRing(lon, lat, radiusKm, steps = 48) {
   }
   return points;
 }
+export function isValidCapDocument(xml) {
+  const source = String(xml || '');
+  if (!/<(?:[\w.-]+:)?alert\b[^>]*>/i.test(source)) return false;
+  const [alert] = parseCap(source, 0, 0);
+  return Boolean(alert &&
+    alert.identifier && alert.sender && alert.sent &&
+    alert.status && alert.msgType && alert.scope);
+}
+
 export function parseCap(xml, lat, lon) {
   const infos = blocks(xml, 'info');
   const out = [];
@@ -139,119 +170,178 @@ export function parseCap(xml, lat, lon) {
   return out;
 }
 
-async function getAlerts(lat, lon) {
-  const generatedAt = new Date().toISOString();
-  const emptyResult = (extra = {}) => ({
-    source: 'SMN / CAP',
-    generatedAt,
-    location: { lat, lon },
-    feedItemsFound: 0,
-    attemptedDocuments: 0,
-    downloadedDocuments: 0,
-    failedDocuments: 0,
-    coverageComplete: false,
-    rateLimited: false,
-    status: 'unavailable',
-    alerts: [],
-    activeForLocation: [],
-    ...extra,
-  });
+function retryAfterSeconds(response, fallback = 60) {
+  const raw = response.headers.get('Retry-After');
+  if (!raw) return fallback;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(3600, Math.ceil(seconds));
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) return Math.min(3600, Math.max(0, Math.ceil((date - Date.now()) / 1000)));
+  return fallback;
+}
 
-  const feedResponse = await fetch(CAP_FEED, {
-    headers: { 'User-Agent': 'ClimaGo/1.0' },
-    cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (feedResponse.status === 429) {
-    return emptyResult({
-      rateLimited: true,
-      status: 'temporarily-limited',
-      message: 'El SMN limitó temporalmente la consulta del índice CAP.',
-      retryAfterSeconds: 60,
-    });
-  }
-  if (!feedResponse.ok) throw new Error('El índice CAP del SMN respondió HTTP ' + feedResponse.status);
 
-  const feed = await feedResponse.text();
-  const urls = extractCapUrls(feed);
-  if (!urls.length) {
-    return emptyResult({
-      status: 'index-without-xml-links',
-      message: 'El índice del SMN respondió, pero no se detectaron enlaces XML CAP válidos.',
-    });
+const CAP_INGEST_STATE_KEY = 'cap:ingest:state';
+const CAP_SNAPSHOT_KEY = 'cap:snapshot:current';
+const CAP_BATCH_SIZE = 20;
+const CAP_SNAPSHOT_MAX_BYTES = 20 * 1024 * 1024;
+
+async function readCapSnapshot(kv) {
+  if (!kv) return null;
+  const raw = await kv.get(CAP_SNAPSHOT_KEY);
+  if (!raw) return null;
+  try {
+    const snapshot = JSON.parse(raw);
+    return snapshot && snapshot.coverageComplete === true && Array.isArray(snapshot.alerts)
+      ? snapshot : null;
+  } catch { return null; }
+}
+
+async function saveCapIngestState(kv, state) {
+  await kv.put(CAP_INGEST_STATE_KEY, JSON.stringify(state));
+}
+
+export async function runCapIngestion(env, now = Date.now()) {
+  const kv = env.ALERTS_KV;
+  if (!kv) throw new Error('Falta el binding KV ALERTS_KV para la ingesta CAP.');
+  let state = null;
+  try { state = JSON.parse(await kv.get(CAP_INGEST_STATE_KEY) || 'null'); } catch {}
+  if (state?.retryAt && now < state.retryAt) {
+    return { status: 'waiting-rate-limit', retryAt: state.retryAt, cursor: state.cursor || 0, total: state.urls?.length || 0 };
   }
 
-  const results = [];
-  let attemptedDocuments = 0;
-  let downloadedDocuments = 0;
-  let failedDocuments = 0;
-  let rateLimited = false;
-
-  // Dos descargas simultáneas como máximo: evita ráfagas contra el servidor del SMN.
-  for (let i = 0; i < urls.length; i += 2) {
-    const batch = await Promise.all(urls.slice(i, i + 2).map(async url => {
-      attemptedDocuments++;
-      try {
-        const r = await fetch(url, {
-          headers: { 'User-Agent': 'ClimaGo/1.0' },
-          cf: { cacheTtlByStatus: { '200-299': 600, '400-599': 0 } },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (r.status === 429) return { rateLimited: true, alerts: [] };
-        if (!r.ok) return { failed: true, alerts: [] };
-        downloadedDocuments++;
-        return { alerts: parseCap(await r.text(), lat, lon) };
-      } catch {
-        return { failed: true, alerts: [] };
-      }
-    }));
-
-    for (const item of batch) {
-      results.push(...item.alerts);
-      if (item.failed) failedDocuments++;
-      if (item.rateLimited) rateLimited = true;
+  if (!state || state.status === 'complete' || state.status === 'failed' || state.status === 'waiting-index' ||
+      !Array.isArray(state.urls) || !Array.isArray(state.alerts)) {
+    const indexResponse = await fetch(CAP_FEED, {
+      headers: { 'User-Agent': 'ClimaGo/1.0' },
+      cf: { cacheTtlByStatus: { '200-299': 0, '400-599': 0 } },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (indexResponse.status === 429) {
+      const retryAt = now + retryAfterSeconds(indexResponse) * 1000;
+      await saveCapIngestState(kv, { status: 'waiting-index', retryAt, cursor: 0, urls: [], alerts: [], failedDocuments: 0, failureReasons: { index_http_429: 1 }, startedAt: new Date(now).toISOString() });
+      return { status: 'waiting-rate-limit', retryAt, cursor: 0, total: 0 };
     }
-    // No seguir descargando documentos una vez que el SMN informa HTTP 429.
-    if (rateLimited) break;
+    if (!indexResponse.ok) throw new Error('El índice CAP del SMN respondió HTTP ' + indexResponse.status);
+    const feed = await indexResponse.text();
+    const urls = extractCapUrls(feed);
+    if (!urls.length) {
+      if (!isExplicitNoAlertsFeed(feed)) {
+        await saveCapIngestState(kv, { status: 'failed', urls: [], alerts: [], cursor: 0, failedDocuments: 0, failureReasons: { index_without_valid_xml: 1 }, startedAt: new Date(now).toISOString() });
+        return { status: 'failed', reason: 'index-without-xml-links' };
+      }
+      const snapshot = {
+        source: 'SMN / CAP', generatedAt: new Date(now).toISOString(),
+        completedAt: new Date(now).toISOString(), feedItemsFound: 0,
+        attemptedDocuments: 0, downloadedDocuments: 0, failedDocuments: 0,
+        coverageComplete: true, status: 'complete', alerts: [],
+      };
+      await kv.put(CAP_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      await saveCapIngestState(kv, { status: 'complete', urls: [], alerts: [], cursor: 0, failedDocuments: 0, startedAt: snapshot.generatedAt, completedAt: snapshot.completedAt });
+      return { status: 'complete', total: 0, downloaded: 0 };
+    }
+    state = {
+      status: 'running', urls, alerts: [], cursor: 0, downloadedDocuments: 0,
+      failedDocuments: 0, failureReasons: {}, startedAt: new Date(now).toISOString(),
+    };
+    await saveCapIngestState(kv, state);
   }
 
-  const now = Date.now();
-  // Los mensajes CAP Cancel contienen referencias al aviso original.
-  // Se eliminan del conjunto activo los identificadores cancelados, aunque el
-  // documento original siga apareciendo temporalmente en el índice del SMN.
-  const cancelledIdentifiers = new Set(
-    results.filter(a => String(a.msgType || '').toLowerCase() === 'cancel')
-      .flatMap(a => referencedIdentifiers(a.references))
-  );
-  const active = results.filter(a =>
-    a.identifier &&
-    String(a.status || '').toLowerCase() === 'actual' &&
-    String(a.msgType || '').toLowerCase() !== 'cancel' &&
-    !cancelledIdentifiers.has(a.identifier) &&
-    (!a.expires || (Number.isFinite(Date.parse(a.expires)) && Date.parse(a.expires) >= now))
-  );
-  const unique = [...new Map(active.map(a => [a.identifier, a])).values()];
-  unique.sort((a, b) => Number(b.affectsLocation) - Number(a.affectsLocation));
+  const end = Math.min(state.cursor + CAP_BATCH_SIZE, state.urls.length);
+  for (let i = state.cursor; i < end; i++) {
+    const response = await fetch(state.urls[i], {
+      headers: { 'User-Agent': 'ClimaGo/1.0' },
+      cf: { cacheTtlByStatus: { '200-299': 0, '400-599': 0 } },
+      signal: AbortSignal.timeout(12000),
+    }).catch(error => ({ ok: false, status: 0, networkError: error }));
+    if (response.status === 429) {
+      const retrySeconds = retryAfterSeconds(response);
+      state.status = 'waiting';
+      state.retryAt = Date.now() + retrySeconds * 1000;
+      await saveCapIngestState(kv, state);
+      return { status: 'waiting-rate-limit', retryAt: state.retryAt, cursor: state.cursor, total: state.urls.length, downloaded: state.downloadedDocuments };
+    }
+    if (!response.ok) {
+      state.failedDocuments++;
+      const reason = response.networkError ? 'network_error' : 'http_' + response.status;
+      state.failureReasons[reason] = (state.failureReasons[reason] || 0) + 1;
+      state.cursor = i + 1;
+      continue;
+    }
+    const xml = await response.text();
+    const parsed = parseCap(xml, 0, 0);
+    if (!isValidCapDocument(xml) || !parsed.length) {
+      state.failedDocuments++;
+      state.failureReasons.invalid_cap_document = (state.failureReasons.invalid_cap_document || 0) + 1;
+    } else {
+      state.downloadedDocuments++;
+      state.alerts.push(...parsed);
+    }
+    state.cursor = i + 1;
+  }
 
-  const coverageComplete = attemptedDocuments === urls.length &&
-    downloadedDocuments === urls.length &&
-    failedDocuments === 0 &&
-    !rateLimited;
+  state.status = 'running';
+  delete state.retryAt;
+  if (state.cursor < state.urls.length) {
+    await saveCapIngestState(kv, state);
+    return { status: 'running', cursor: state.cursor, total: state.urls.length, downloaded: state.downloadedDocuments, failed: state.failedDocuments };
+  }
 
+  if (state.failedDocuments > 0 || state.downloadedDocuments !== state.urls.length) {
+    state.status = 'failed';
+    await saveCapIngestState(kv, state);
+    return { status: 'failed', cursor: state.cursor, total: state.urls.length, downloaded: state.downloadedDocuments, failed: state.failedDocuments, failureReasons: state.failureReasons };
+  }
+  const alerts = currentCapAlerts(state.alerts, Date.now());
+  const snapshot = {
+    source: 'SMN / CAP', generatedAt: state.startedAt,
+    completedAt: new Date().toISOString(), feedItemsFound: state.urls.length,
+    attemptedDocuments: state.cursor, downloadedDocuments: state.downloadedDocuments,
+    failedDocuments: 0, coverageComplete: true, status: 'complete', alerts,
+  };
+  const serialized = JSON.stringify(snapshot);
+  if (new TextEncoder().encode(serialized).byteLength > CAP_SNAPSHOT_MAX_BYTES) {
+    state.status = 'failed';
+    state.failureReasons.snapshot_too_large = 1;
+    await saveCapIngestState(kv, state);
+    return { status: 'failed', reason: 'snapshot-too-large' };
+  }
+  await kv.put(CAP_SNAPSHOT_KEY, serialized);
+  state.status = 'complete';
+  state.completedAt = snapshot.completedAt;
+  await saveCapIngestState(kv, state);
+  return { status: 'complete', total: state.urls.length, downloaded: state.downloadedDocuments, alerts: alerts.length };
+}
+
+export async function getAlerts(lat, lon, kv) {
+  const snapshot = await readCapSnapshot(kv);
+  const generatedAt = snapshot?.completedAt || null;
+  if (!snapshot) {
+    return {
+      source: 'SMN / CAP', generatedAt, location: { lat, lon },
+      feedItemsFound: 0, attemptedDocuments: 0, downloadedDocuments: 0,
+      failedDocuments: 0, coverageComplete: false, rateLimited: false,
+      status: 'snapshot-unavailable', alerts: [], activeForLocation: [],
+      dataStatus: 'unavailable',
+    };
+  }
+  const alerts = snapshot.alerts.map(alert => {
+    const areas = (alert.areas || []).map(area => {
+      const polygons = area.geometry?.coordinates || [];
+      const affected = polygons.some(polygon => polygon.some(ring => insidePolygon(lon, lat, ring)));
+      return { ...area, affected };
+    });
+    return { ...alert, areas, affectsLocation: areas.some(area => area.affected) };
+  });
+  const activeForLocation = alerts.filter(alert => alert.affectsLocation);
   return {
-    source: 'SMN / CAP',
-    generatedAt,
-    location: { lat, lon },
-    feedItemsFound: urls.length,
-    attemptedDocuments,
-    downloadedDocuments,
-    failedDocuments,
-    coverageComplete,
-    rateLimited,
-    status: coverageComplete ? 'complete' : (rateLimited ? 'partial-rate-limited' : 'partial'),
-    alerts: unique,
-    activeForLocation: unique.filter(a => a.affectsLocation),
-    ...(rateLimited ? { retryAfterSeconds: 60 } : {}),
+    ...snapshot, location: { lat, lon },
+    alerts, activeForLocation,
+    attemptedDocuments: snapshot.attemptedDocuments,
+    downloadedDocuments: snapshot.downloadedDocuments,
+    failedDocuments: snapshot.failedDocuments,
+    rateLimited: false,
+    dataStatus: 'ok',
   };
 }
 
@@ -342,6 +432,34 @@ export function getAlertLevel(alert) {
 export function referencedIdentifiers(references) {
   return String(references || '').trim().split(/\s+/).filter(Boolean)
     .map(item => item.split(',')[1] || '').filter(Boolean);
+}
+
+
+export function currentCapAlerts(records, now = Date.now()) {
+  const list = Array.isArray(records) ? records : [];
+  const cancelledIdentifiers = new Set(
+    list.filter(alert => String(alert.msgType || '').toLowerCase() === 'cancel')
+      .flatMap(alert => referencedIdentifiers(alert.references))
+  );
+  const updatedIdentifiers = new Set(
+    list.filter(alert => String(alert.msgType || '').toLowerCase() === 'update')
+      .flatMap(alert => referencedIdentifiers(alert.references))
+  );
+  const active = list.filter(alert => {
+    const identifier = alert.identifier;
+    const messageType = String(alert.msgType || '').toLowerCase();
+    const status = String(alert.status || '').toLowerCase();
+    const expiry = alert.expires ? Date.parse(alert.expires) : NaN;
+    return Boolean(identifier) &&
+      status === 'actual' &&
+      messageType !== 'cancel' &&
+      !cancelledIdentifiers.has(identifier) &&
+      !updatedIdentifiers.has(identifier) &&
+      (!alert.expires || (Number.isFinite(expiry) && expiry >= now));
+  });
+  const unique = [...new Map(active.map(alert => [alert.identifier, alert])).values()];
+  unique.sort((a, b) => Number(b.affectsLocation) - Number(a.affectsLocation));
+  return unique;
 }
 
 // Solo Naranja/Rojo generan Push. Amarillo permanece visible dentro de ClimaGo.
@@ -498,10 +616,13 @@ async function sendAlertPush(record, alert, env) {
 async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
   if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
+  const ingestion = await runCapIngestion(env);
+  if (ingestion.status !== 'complete') {
+    console.log('Push omitido: ingesta CAP global no completa', JSON.stringify(ingestion));
+    return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
+  }
   const subscriptions = await listSubscriptions(env.ALERTS_KV);
-  if (!subscriptions.length) return { subscriptions: 0, locations: 0, sent: 0 };
-
-  // Una sola consulta CAP por ubicación única, aunque haya varios teléfonos suscriptos allí.
+  if (!subscriptions.length) return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
   const locations = new Map();
   for (const record of subscriptions) {
     if (!validCoordinates(Number(record.lat), Number(record.lon)) || !validSubscription(record.subscription)) continue;
@@ -509,19 +630,9 @@ async function runScheduledAlerts(env) {
     if (!locations.has(key)) locations.set(key, { lat: Number(record.lat), lon: Number(record.lon), records: [] });
     locations.get(key).records.push(record);
   }
-
   let sent = 0;
   for (const location of locations.values()) {
-    const result = await getAlerts(location.lat, location.lon);
-    // No declarar ausencia de riesgo ni enviar avisos automáticos con catálogo incompleto.
-    if (!result.coverageComplete) {
-      console.warn('Push omitido: catálogo CAP incompleto', {
-        lat: location.lat, lon: location.lon,
-        found: result.feedItemsFound, downloaded: result.downloadedDocuments,
-        failed: result.failedDocuments, rateLimited: result.rateLimited,
-      });
-      continue;
-    }
+    const result = await getAlerts(location.lat, location.lon, env.ALERTS_KV);
     const active = result.activeForLocation.filter(alert => isRelevantForPush(alert));
     for (const record of location.records) {
       for (const alert of active) {
@@ -534,7 +645,7 @@ async function runScheduledAlerts(env) {
       }
     }
   }
-  return { subscriptions: subscriptions.length, locations: locations.size, sent };
+  return { ingestion, subscriptions: subscriptions.length, locations: locations.size, sent };
 }
 
 async function officialRadar(q) {
@@ -581,6 +692,15 @@ export default {
       if (q.resource === 'push-test' && request.method === 'POST') return await sendTestPush(request, env);
       if (request.method !== 'GET') return json({ error: 'Método no permitido.' }, 405);
 
+      if (q.resource === 'ingest' && request.method === 'GET') {
+        const supplied = request.headers.get('Authorization') || '';
+        if (!env.INGEST_TOKEN || supplied !== 'Bearer ' + env.INGEST_TOKEN) {
+          return json({ error: 'No autorizado.' }, 401, { 'Cache-Control': 'no-store' });
+        }
+        const result = await runCapIngestion(env);
+        return json(result, 200, { 'Cache-Control': 'no-store' });
+      }
+
       if (q.resource === 'health') return json({
         ok: true, service: 'ClimaGo API', time: new Date().toISOString(),
         pushStorageConfigured: Boolean(env.ALERTS_KV),
@@ -588,12 +708,16 @@ export default {
       }, 200, { 'Cache-Control': 'no-store' });
 
       if (q.resource === 'alerts') {
+        const origin = request.headers.get('Origin') || '';
+        if (!isAllowedAppOrigin(origin, env)) {
+          return jsonForOrigin({ error: 'Origen no autorizado.' }, 403, request, env, { 'Cache-Control': 'no-store' });
+        }
         const lat = Number(q.lat), lon = Number(q.lon);
-        if (!validCoordinates(lat, lon)) return json({ error: 'Coordenadas lat/lon inválidas.' }, 400);
-        const data = await getAlerts(lat, lon);
+        if (!validCoordinates(lat, lon)) return jsonForOrigin({ error: 'Coordenadas lat/lon inválidas.' }, 400, request, env);
+        const data = await getAlerts(lat, lon, env.ALERTS_KV);
         const dataStatus = data.coverageComplete ? 'ok' :
           data.rateLimited ? 'rate_limited' :
-          data.status === 'unavailable' || data.status === 'index-without-xml-links' ? 'unavailable' : 'partial';
+          data.status === 'unavailable' || data.status === 'snapshot-unavailable' || data.status === 'index-without-xml-links' ? 'unavailable' : 'partial';
         const cap = {
           ...data, dataStatus,
           diagnostics: {
@@ -605,8 +729,8 @@ export default {
           },
         };
         const ttl = data.coverageComplete ? 120 : 60;
-        return json({ cap, testedAt: data.generatedAt, location: data.location }, 200, {
-          'Cache-Control': 'public, max-age=' + ttl,
+        return jsonForOrigin({ cap, testedAt: data.generatedAt, location: data.location }, 200, request, env, {
+          'Cache-Control': 'no-store',
           ...(data.retryAfterSeconds ? { 'Retry-After': String(data.retryAfterSeconds) } : {}),
         });
       }
