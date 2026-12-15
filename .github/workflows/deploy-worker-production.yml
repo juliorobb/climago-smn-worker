@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/push-notifications-infra' && inputs.confirm_production == true
+    if: github.ref == 'refs/heads/push-notifications-infra' && (github.event_name == 'push' || inputs.confirm_production == true)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
