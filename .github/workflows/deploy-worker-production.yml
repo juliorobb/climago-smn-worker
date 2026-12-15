@@ -1,6 +1,15 @@
 name: Deploy ClimaGo Worker Production (manual)
 
 on:
+  push:
+    branches:
+      - push-notifications-infra
+    paths:
+      - 'worker.js'
+      - 'wrangler.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy-worker-production.yml'
   workflow_dispatch:
     inputs:
       confirm_production:
