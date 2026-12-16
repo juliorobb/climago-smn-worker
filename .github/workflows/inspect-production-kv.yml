@@ -1,0 +1,41 @@
+name: Inspect ClimaGo production KV (read-only)
+
+on:
+  push:
+    branches:
+      - integration/worker-cap-lifecycle
+    paths:
+      - '.github/workflows/inspect-production-kv.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Query Cloudflare KV namespaces without exposing credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          response=$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/storage/kv/namespaces")
+          printf '%s' "$response" | node -e '
+            let s=""; process.stdin.on("data",d=>s+=d).on("end",()=>{
+              const data=JSON.parse(s);
+              if (!data.success) throw new Error("Cloudflare API did not return success");
+              const matches=(data.result||[]).filter(x=>x.title==="CLIMAGO_ALERTS");
+              if (matches.length!==1) {
+                console.log("Matching namespaces:", matches.length);
+                console.log("Available namespace titles:", (data.result||[]).map(x=>x.title).join(", "));
+                process.exit(2);
+              }
+              console.log("CLIMAGO_ALERTS_NAMESPACE_ID="+matches[0].id);
+              console.log("Namespace title verified: "+matches[0].title);
+            });
+          '
