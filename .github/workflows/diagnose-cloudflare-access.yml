@@ -1,7 +1,11 @@
 name: Diagnose Cloudflare access (read-only)
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - push-notifications-infra
+    paths:
+      - '.github/workflows/diagnose-cloudflare-access.yml'
 
 permissions:
   contents: read
