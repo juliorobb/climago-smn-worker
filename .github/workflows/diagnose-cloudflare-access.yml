@@ -171,7 +171,7 @@ jobs:
             events: summaries,
             errors: logsBody.errors || []
           }));
-          if (!keyResponse.ok || !logsResponse.ok || logsBody.success === false) process.exit(1);
+          if (!keyResponse.ok || !logsResponse.ok || logsBody.success === false) console.log('Observability logs unavailable; continuing with independent GraphQL metrics identification.');
           NODE
 
           node --input-type=module <<'NODE'
