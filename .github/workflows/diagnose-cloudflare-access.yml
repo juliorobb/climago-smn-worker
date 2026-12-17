@@ -89,7 +89,8 @@ jobs:
           done
 
       - name: Safety confirmation
-        run: node --input-type=module <<'NODE'
+        run: |
+          node --input-type=module <<'NODE'
           const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
           for (const resource of ['health', 'push-public-key']) {
             const response = await fetch(base + '/?resource=' + resource);
