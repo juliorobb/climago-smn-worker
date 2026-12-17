@@ -71,7 +71,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -eu
-          for worker in climago-smn climago-smn-automation-test climago-smn-diagnostico; do
+          for worker in climago-smn climago-smn-automation-test climago-smn-diagnostico push-notifications-infra-climago-smn; do
             echo "Checking secret names for $worker (values are never requested or printed)"
             if npx --yes wrangler@latest secret list --name "$worker" --format json > "/tmp/$worker-secrets.json" 2> "/tmp/$worker-errors.log"; then
               node -e '
@@ -89,4 +89,24 @@ jobs:
           done
 
       - name: Safety confirmation
-        run: echo "READ-ONLY account and secret-name discovery completed; no Worker, secrets, KV, or production configuration was changed."
+        run: node --input-type=module <<'NODE'
+          const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
+          for (const resource of ['health', 'push-public-key']) {
+            const response = await fetch(base + '/?resource=' + resource);
+            const body = await response.json().catch(() => ({}));
+            if (resource === 'health') {
+              console.log('PUSH_WORKER_HEALTH=' + JSON.stringify({
+                httpStatus: response.status,
+                ok: body.ok === true,
+                pushStorageConfigured: body.pushStorageConfigured === true,
+                pushKeysConfigured: body.pushKeysConfigured === true
+              }));
+            } else {
+              console.log('PUSH_PUBLIC_KEY_ENDPOINT=' + JSON.stringify({
+                httpStatus: response.status,
+                publicKeyAvailable: typeof body.publicKey === 'string' && body.publicKey.length > 0
+              }));
+            }
+          }
+          NODE
+          echo "READ-ONLY account, Push secret-name, and endpoint discovery completed; no secrets or production configuration were changed."
