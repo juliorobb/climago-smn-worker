@@ -1,6 +1,7 @@
 name: Verify rotated Cloudflare token and Push configuration (read-only)
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - push-notifications-infra
@@ -39,7 +40,7 @@ jobs:
           }
           const accounts = body.result || [];
           console.log('Accounts visible to this token: ' + accounts.length);
-          console.log('Configured Account ID is listed: ' + accounts.some(a => a.id === process.env.CLOUDFLARE_ACCOUNT_ID ? 'YES' : 'NO'));
+          console.log('Configured Account ID is listed: ' + (accounts.some(a => a.id === process.env.CLOUDFLARE_ACCOUNT_ID) ? 'YES' : 'NO'));
           fs.writeFileSync('/tmp/account-ids.json', JSON.stringify(accounts.map(a => ({id:a.id,name:a.name}))));
           for (const a of accounts) console.log('ACCOUNT: ' + a.name + ' | ' + a.id);
           NODE
@@ -79,6 +80,7 @@ jobs:
                 const worker = process.argv[1];
                 const list = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
                 const names = Array.isArray(list) ? list.map(x => x.name) : [];
+                console.log(worker + " VAPID_SERVER_PUBLIC_KEY: " + (names.includes("VAPID_SERVER_PUBLIC_KEY") ? "PRESENT" : "ABSENT"));
                 console.log(worker + " VAPID_SERVER_PRIVATE_KEY: " + (names.includes("VAPID_SERVER_PRIVATE_KEY") ? "PRESENT" : "ABSENT"));
                 console.log(worker + " INGEST_TOKEN: " + (names.includes("INGEST_TOKEN") ? "PRESENT" : "ABSENT"));
               ' "$worker" "/tmp/$worker-secrets.json"
@@ -88,7 +90,7 @@ jobs:
             fi
           done
 
-      - name: Safety confirmation
+      - name: Verify live Push endpoints (read-only, sanitized)
         run: |
           node --input-type=module <<'NODE'
           const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
@@ -105,7 +107,7 @@ jobs:
             } else {
               console.log('PUSH_PUBLIC_KEY_ENDPOINT=' + JSON.stringify({
                 httpStatus: response.status,
-                publicKeyAvailable: typeof body.publicKey === 'string' && body.publicKey.length > 0
+                publicKeyAvailable: typeof body.publicKey === 'string' && body.publicKey.length === 87
               }));
             }
           }
