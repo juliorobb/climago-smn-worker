@@ -12,6 +12,9 @@ id = "7bc92d39b46e4fb599d2ad8461d764e8"
 
 [vars]
 VAPID_SUBJECT = "mailto:soporte@climago.app"
+# Clave pública VAPID. Debe corresponder a VAPID_SERVER_PRIVATE_KEY
+# configurada como secreto en el entorno de Producción de Cloudflare.
+VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
 
 # Configuración aislada de Workers Previews.
 # Cloudflare no ejecuta Cron Triggers en Previews.
@@ -26,5 +29,5 @@ APP_ENV = "preview"
 VAPID_SUBJECT = "mailto:soporte@climago.app"
 VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
 
-# VAPID_SERVER_PRIVATE_KEY debe configurarse como secreto de Preview en Cloudflare;
-# nunca se guarda en este archivo.
+# VAPID_SERVER_PRIVATE_KEY debe configurarse como secreto en cada entorno
+# que envíe Push; nunca se guarda en este archivo.
