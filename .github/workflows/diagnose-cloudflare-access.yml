@@ -90,6 +90,19 @@ jobs:
             fi
           done
 
+      - name: Inspect active Worker deployments and recent versions (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          npx --yes wrangler@4 deployments status --name push-notifications-infra-climago-smn --json > /tmp/active-deployment.json
+          npx --yes wrangler@4 versions list --name push-notifications-infra-climago-smn --json > /tmp/worker-versions.json
+          echo "ACTIVE_DEPLOYMENT_METADATA:"
+          cat /tmp/active-deployment.json
+          echo "RECENT_VERSION_METADATA:"
+          cat /tmp/worker-versions.json
+
       - name: Verify live Push endpoints (read-only, sanitized)
         run: |
           node --input-type=module <<'NODE'
