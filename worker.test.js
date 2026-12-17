@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, parseCap } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, currentCapAlerts, parseCap, isValidCapDocument, isExplicitNoAlertsFeed, getAlerts, runCapIngestion, runScheduledAlerts } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -101,4 +101,268 @@ test('no envía Push hasta la fecha más tardía entre effective y onset', () =>
 test('no envía Push si CAP no informa vencimiento verificable', () => {
   const { expires, ...withoutExpiry } = base;
   assert.equal(isRelevantForPush(withoutExpiry, NOW), false);
+});
+
+test('CAP Update supersedes the referenced previous alert before Push selection', () => {
+  const previous = { ...base, identifier: 'old-alert', msgType: 'Alert' };
+  const update = {
+    ...base,
+    identifier: 'updated-alert',
+    msgType: 'Update',
+    references: 'smn.gob.ar,old-alert,2026-11-15T13:00:00Z',
+  };
+  const current = currentCapAlerts([previous, update], NOW);
+  assert.deepEqual(current.map(alert => alert.identifier), ['updated-alert']);
+});
+test('CAP Cancel removes the referenced alert from the active set', () => {
+  const previous = { ...base, identifier: 'old-alert', msgType: 'Alert' };
+  const cancel = {
+    identifier: 'cancel-alert',
+    status: 'Actual',
+    msgType: 'Cancel',
+    scope: 'Public',
+    references: 'smn.gob.ar,old-alert,2026-11-15T13:00:00Z',
+  };
+  assert.deepEqual(currentCapAlerts([previous, cancel], NOW), []);
+});
+
+test('recognizes the official SMN CAP feed explicit no-alerts message', () => {
+  assert.equal(isExplicitNoAlertsFeed('<html><body>Sin Avisos Meteorologicos</body></html>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<p>No se han emitido Avisos Meteorologicos en la REPUBLICA ARGENTINA</p>'), true);
+  assert.equal(isExplicitNoAlertsFeed('<rss><channel><item><link>https://ssl.smn.gob.ar/CAP/a.xml</link></item></channel></rss>'), false);
+  assert.equal(isExplicitNoAlertsFeed('<html>Servicio no disponible</html>'), false);
+});
+
+test('recognizes an empty official SMN RSS channel with a valid build date as no current alerts', () => {
+  const emptyOfficialFeed = `<?xml version="1.0"?><rss version="2.0"><channel><title>Ultimos Avisos publicados por el Servicio Meteorologico Nacional (SMN) de Argentina</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>`;
+  assert.equal(isExplicitNoAlertsFeed(emptyOfficialFeed), true);
+  const emptyUnofficialFeed = '<rss><channel><title>Noticias</title><lastBuildDate>Tue, 08 Dec 2026 16:01:35 GMT</lastBuildDate></channel></rss>';
+  assert.equal(isExplicitNoAlertsFeed(emptyUnofficialFeed), false);
+});
+
+test('CAP lifecycle and Push selection work together: superseded and cancelled alerts never reach delivery', () => {
+  const oldAlert = {
+    ...base, identifier: 'old-push-alert', msgType: 'Alert',
+    references: undefined,
+  };
+  const updatedAlert = {
+    ...base, identifier: 'new-push-alert', msgType: 'Update',
+    references: 'smn.gob.ar,old-push-alert,2026-11-15T13:00:00Z',
+    parameters: [{ name: 'SAT_COLOR', value: 'Naranja' }],
+  };
+  const currentAfterUpdate = currentCapAlerts([oldAlert, updatedAlert], NOW);
+  assert.deepEqual(currentAfterUpdate.map(alert => alert.identifier), ['new-push-alert']);
+  assert.deepEqual(currentAfterUpdate.filter(alert => isRelevantForPush(alert, NOW)).map(alert => alert.identifier), ['new-push-alert']);
+
+  const cancel = {
+    identifier: 'cancel-push-alert', status: 'Actual', msgType: 'Cancel', scope: 'Public',
+    references: 'smn.gob.ar,new-push-alert,2026-11-15T14:00:00Z',
+  };
+  const currentAfterCancel = currentCapAlerts([oldAlert, updatedAlert, cancel], NOW);
+  assert.deepEqual(currentAfterCancel.filter(alert => isRelevantForPush(alert, NOW)), []);
+});
+
+test('expired CAP alert is excluded before Push eligibility is evaluated', () => {
+  const expired = {
+    ...base, identifier: 'expired-push-alert',
+    parameters: [{ name: 'SAT_COLOR', value: 'Naranja' }],
+    expires: '2026-11-15T14:59:00Z',
+  };
+  const current = currentCapAlerts([expired], NOW);
+  assert.deepEqual(current, []);
+  assert.equal(isRelevantForPush(expired, NOW), false);
+});
+
+
+const capXml = (id = 'smn-fixture') => {
+  const sent = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  return `<?xml version="1.0"?>
+<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>${id}</identifier><sender>smn.gob.ar</sender>
+  <sent>${sent}</sent><status>Actual</status>
+  <msgType>Alert</msgType><scope>Public</scope>
+  <info><event>Tormentas</event><headline>Alerta naranja</headline>
+    <effective>${sent}</effective><expires>${expires}</expires>
+    <urgency>Expected</urgency><certainty>Likely</certainty>
+    <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
+    <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
+  </info>
+</alert>`;
+};
+
+function memoryKv() {
+  const values = new Map();
+  return {
+    async get(key) { return values.get(key) ?? null; },
+    async put(key, value) { values.set(key, String(value)); },
+    async delete(key) { values.delete(key); },
+    async list({prefix = '', limit = 1000} = {}) {
+      const keys = [...values.keys()].filter(key => key.startsWith(prefix)).slice(0, limit).map(name => ({name}));
+      return {keys, list_complete: true, cursor: undefined};
+    },
+    values,
+  };
+}
+
+test('la ingesta global procesa por lotes y no publica snapshots parciales', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  const urls = Array.from({length: 21}, (_, i) => `<a href="/CAP/doc-${i}.xml">doc</a>`).join('');
+  let xmlCalls = 0;
+  globalThis.fetch = async url => {
+    if (String(url).includes('AR.php')) return new Response('<html>' + urls + '</html>');
+    xmlCalls++;
+    return new Response(capXml('doc-' + xmlCalls), {status: 200});
+  };
+  try {
+    const first = await runCapIngestion({ALERTS_KV: kv});
+    assert.equal(first.status, 'running');
+    assert.equal(first.cursor, 20);
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const second = await runCapIngestion({ALERTS_KV: kv});
+    assert.equal(second.status, 'complete');
+    assert.equal(second.total, 21);
+    assert.equal(second.downloaded, 21);
+    const snapshot = JSON.parse(await kv.get('cap:snapshot:current'));
+    assert.equal(snapshot.coverageComplete, true);
+    assert.equal(snapshot.feedItemsFound, 21);
+    assert.equal(snapshot.alerts.length, 21);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('un HTTP 429 pausa el cursor y reanuda el mismo documento después de Retry-After', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  let xmlCalls = 0;
+  globalThis.fetch = async url => {
+    if (String(url).includes('AR.php')) return new Response('<a href="/CAP/one.xml">one</a>');
+    xmlCalls++;
+    if (xmlCalls === 1) return new Response('Rate limited', {status:429, headers:{'Retry-After':'2'}});
+    return new Response(capXml('after-retry'), {status:200});
+  };
+  try {
+    const first = await runCapIngestion({ALERTS_KV:kv});
+    assert.equal(first.status, 'waiting-rate-limit');
+    assert.equal(first.cursor, 0);
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const early = await runCapIngestion({ALERTS_KV:kv}, Date.now() + 1000);
+    assert.equal(early.status, 'waiting-rate-limit');
+    assert.equal(xmlCalls, 1);
+    const resumed = await runCapIngestion({ALERTS_KV:kv}, Date.now() + 3000);
+    assert.equal(resumed.status, 'complete');
+    assert.equal(xmlCalls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('un fallo de un XML impide publicar el catálogo como completo', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  globalThis.fetch = async url => {
+    if (String(url).includes('AR.php')) return new Response('<a href="/CAP/bad.xml">bad</a>');
+    return new Response('<html>gateway</html>', {status:200});
+  };
+  try {
+    const result = await runCapIngestion({ALERTS_KV:kv});
+    assert.equal(result.status, 'failed');
+    assert.equal(await kv.get('cap:snapshot:current'), null);
+    const state = JSON.parse(await kv.get('cap:ingest:state'));
+    assert.equal(state.failedDocuments, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('la consulta de alertas filtra por geometría del snapshot sin consultar al SMN', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  const [alert] = parseCap(capXml('cordoba-alert'), -31.42, -64.18);
+  await kv.put('cap:snapshot:current', JSON.stringify({
+    source:'SMN / CAP', generatedAt:'2026-12-13T10:00:00Z',
+    completedAt:'2026-12-13T10:01:00Z', feedItemsFound:1,
+    attemptedDocuments:1, downloadedDocuments:1, failedDocuments:0,
+    coverageComplete:true, status:'complete', alerts:[alert],
+  }));
+  globalThis.fetch = async () => { throw new Error('La consulta no debe llamar al SMN'); };
+  try {
+    const result = await getAlerts(-31.42, -64.18, kv);
+    assert.equal(result.coverageComplete, true);
+    assert.equal(result.activeForLocation.length, 1);
+    assert.equal(result.activeForLocation[0].identifier, 'cordoba-alert');
+    const outside = await getAlerts(-34.60, -58.38, kv);
+    assert.equal(outside.activeForLocation.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test('recorrido automático completo: CAP oficial simulado → snapshot → filtro Córdoba → Push → deduplicación', async () => {
+  const originalFetch = globalThis.fetch;
+  const kv = memoryKv();
+  const now = Date.now();
+  const iso = value => new Date(value).toISOString();
+  const identifier = 'smn-e2e-' + now;
+  const xml = `<?xml version="1.0"?>
+  <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+    <identifier>${identifier}</identifier><sender>smn.gob.ar</sender>
+    <sent>${iso(now)}</sent><status>Actual</status><msgType>Alert</msgType><scope>Public</scope>
+    <info><event>Tormentas</event><headline>Alerta naranja por tormentas</headline>
+      <description>Prueba automatizada del circuito ClimaGo.</description>
+      <severity>Severe</severity><urgency>Immediate</urgency><certainty>Likely</certainty>
+      <effective>${iso(now-60000)}</effective><expires>${iso(now+3600000)}</expires>
+      <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
+      <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
+    </info>
+  </alert>`;
+  const endpoint = 'https://push.example.test/subscription/e2e';
+  const b64url = bytes => Buffer.from(bytes).toString('base64url');
+  const vapidPair = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, true, ['sign','verify']);
+  const vapidJwk = await crypto.subtle.exportKey('jwk', vapidPair.privateKey);
+  const vapidPublicKey = new Uint8Array(65);
+  vapidPublicKey[0] = 4;
+  vapidPublicKey.set(Buffer.from(vapidJwk.x, 'base64url'), 1);
+  vapidPublicKey.set(Buffer.from(vapidJwk.y, 'base64url'), 33);
+  const subPair = await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
+  const subPublicKey = await crypto.subtle.exportKey('raw', subPair.publicKey);
+  const subscription = {endpoint, keys:{p256dh:b64url(new Uint8Array(subPublicKey)), auth:b64url(crypto.getRandomValues(new Uint8Array(16)))}};
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  const id = [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  await kv.put('subscription:'+id, JSON.stringify({id, subscription, lat:-31.42, lon:-64.18, locationName:'Córdoba'}));
+  let pushRequests = 0;
+  globalThis.fetch = async url => {
+    const target = String(url);
+    if (target.includes('AR.php')) return new Response('<html>' + Array.from({length:41}, (_, i) => '<a href="/CAP/e2e-'+i+'.xml">doc</a>').join('') + '</html>');
+    if (/\/CAP\/e2e-\d+\.xml$/.test(target)) return new Response(xml, {status:200});
+    if (target === endpoint) { pushRequests++; return new Response('', {status:201}); }
+    throw new Error('Solicitud inesperada en la prueba E2E: '+target);
+  };
+  try {
+    const env = {
+      ALERTS_KV:kv,
+      VAPID_SUBJECT:'mailto:test@climago.app',
+      VAPID_SERVER_PUBLIC_KEY:b64url(vapidPublicKey),
+      VAPID_SERVER_PRIVATE_KEY:vapidJwk.d,
+    };
+    const result = await runScheduledAlerts(env);
+    assert.equal(result.ingestion.status, 'complete');
+    assert.equal(result.ingestion.downloaded, 41);
+    assert.equal(result.subscriptions, 1);
+    assert.equal(result.locations, 1);
+    assert.equal(result.sent, 1);
+    assert.equal(pushRequests, 1);
+    const history = JSON.parse(await kv.get('sent:'+id));
+    assert.ok(history[identifier], 'el identificador debe persistirse para deduplicar');
+    const second = await runScheduledAlerts(env);
+    assert.equal(second.ingestion.status, 'complete');
+    assert.equal(second.ingestion.downloaded, 41);
+    assert.equal(second.sent, 0);
+    assert.equal(pushRequests, 1, 'el mismo aviso no debe enviarse dos veces');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -20,6 +20,7 @@ jobs:
   preview:
     if: github.ref == 'refs/heads/integration/worker-cap-lifecycle' && inputs.confirm_preview == true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout integration branch
         uses: actions/checkout@v4
@@ -42,3 +43,89 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Apply ingestion secret to this branch Preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PREVIEW_INGEST_TOKEN: ${{ secrets.PREVIEW_INGEST_TOKEN }}
+        run: |
+          if [ -z "$PREVIEW_INGEST_TOKEN" ]; then
+            echo "Falta PREVIEW_INGEST_TOKEN en GitHub Actions."
+            exit 1
+          fi
+          output=$(printf '%s' "$PREVIEW_INGEST_TOKEN" | npx wrangler preview secret put INGEST_TOKEN --name integration-worker-cap-lifecycle 2>&1) || { echo "$output"; exit 1; }
+          echo "$output"
+          preview_url=$(printf '%s\n' "$output" | grep -oE 'https://[^ ]+workers\.dev' | tail -n 1)
+          if [ -z "$preview_url" ]; then
+            echo "No se pudo obtener la URL del Preview que recibió INGEST_TOKEN."
+            exit 1
+          fi
+          echo "PREVIEW_URL=$preview_url" >> "$GITHUB_ENV"
+          echo "Se usará el despliegue Preview que recibió el secreto."
+
+      - name: Populate isolated Preview CAP snapshot
+        env:
+          PREVIEW_INGEST_TOKEN: ${{ secrets.PREVIEW_INGEST_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          const token = process.env.PREVIEW_INGEST_TOKEN;
+          if (!token) throw new Error('Falta el secreto PREVIEW_INGEST_TOKEN en GitHub Actions.');
+          const endpoint = new URL(process.env.PREVIEW_URL);
+          endpoint.searchParams.set('resource', 'ingest');
+          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+          let complete = false;
+          for (let attempt = 1; attempt <= 30; attempt++) {
+            const response = await fetch(endpoint, {
+              headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+              signal: AbortSignal.timeout(60000)
+            });
+            const result = await response.json().catch(() => null);
+            console.log('CAP_INGEST_STEP=' + JSON.stringify({attempt, httpStatus:response.status, result}));
+            if (!response.ok) throw new Error('Ingest Preview respondió HTTP ' + response.status);
+            if (result?.status === 'complete') { complete = true; break; }
+            if (result?.status === 'failed') throw new Error('La ingesta CAP Preview falló: ' + JSON.stringify(result));
+            if (result?.status === 'waiting-rate-limit') {
+              const wait = Math.max(1000, Math.min(120000, Number(result.retryAt || 0) - Date.now()));
+              await pause(wait);
+            } else {
+              await pause(2000);
+            }
+          }
+          if (!complete) throw new Error('La ingesta CAP Preview no completó dentro del límite de intentos.');
+          NODE
+
+      - name: Diagnose SMN CAP fetch failures from authorized app origin
+        env:
+          APP_ORIGIN: https://climago.pages.dev
+        run: |
+          node --input-type=module <<'NODE'
+          const url = new URL(process.env.PREVIEW_URL);
+          url.searchParams.set('resource', 'alerts');
+          url.searchParams.set('lat', '-31.4201');
+          url.searchParams.set('lon', '-64.1888');
+
+          const response = await fetch(url, {
+            headers: {
+              Origin: process.env.APP_ORIGIN,
+              Accept: 'application/json'
+            },
+            signal: AbortSignal.timeout(180000)
+          });
+          const body = await response.json().catch(() => null);
+          const cap = body?.cap;
+          console.log('CLIMAGO_CAP_DIAGNOSTICS=' + JSON.stringify({
+            httpStatus: response.status,
+            testedAt: body?.testedAt ?? null,
+            location: body?.location ?? null,
+            diagnostics: cap?.diagnostics ?? null,
+            failureReasons: cap?.failureReasons ?? null,
+            dataStatus: cap?.dataStatus ?? null,
+            rateLimited: cap?.rateLimited ?? null,
+            coverageComplete: cap?.coverageComplete ?? null,
+            status: cap?.status ?? null,
+            error: body?.error ?? null
+          }, null, 2));
+          if (!response.ok) throw new Error('Preview devolvió HTTP ' + response.status);
+          if (!cap) throw new Error('La respuesta no contiene el objeto CAP esperado');
+          NODE
