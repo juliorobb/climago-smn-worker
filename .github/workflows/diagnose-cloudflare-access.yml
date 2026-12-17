@@ -65,5 +65,28 @@ jobs:
           })().catch(e => { console.error(e); process.exit(1); });
           NODE
 
+      - name: Inspect VAPID secret names on existing Workers (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          for worker in climago-smn climago-smn-automation-test climago-smn-diagnostico; do
+            echo "Checking secret names for $worker (values are never requested or printed)"
+            if npx --yes wrangler@latest secret list --name "$worker" --format json > "/tmp/$worker-secrets.json" 2> "/tmp/$worker-errors.log"; then
+              node -e '
+                const fs = require("fs");
+                const worker = process.argv[1];
+                const list = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+                const names = Array.isArray(list) ? list.map(x => x.name) : [];
+                console.log(worker + " VAPID_SERVER_PRIVATE_KEY: " + (names.includes("VAPID_SERVER_PRIVATE_KEY") ? "PRESENT" : "ABSENT"));
+                console.log(worker + " INGEST_TOKEN: " + (names.includes("INGEST_TOKEN") ? "PRESENT" : "ABSENT"));
+              ' "$worker" "/tmp/$worker-secrets.json"
+            else
+              echo "$worker secret listing unavailable:"
+              tail -n 5 "/tmp/$worker-errors.log"
+            fi
+          done
+
       - name: Safety confirmation
-        run: echo "READ-ONLY account discovery completed; no Worker, secrets, KV, or production configuration was changed."
+        run: echo "READ-ONLY account and secret-name discovery completed; no Worker, secrets, KV, or production configuration was changed."
