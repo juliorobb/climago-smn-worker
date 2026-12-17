@@ -1,6 +1,8 @@
 name = "push-notifications-infra-climago-smn"
 main = "worker.js"
 compatibility_date = "2026-11-02"
+# Preserve runtime variables configured securely in the Cloudflare dashboard.
+keep_vars = true
 
 # Producción: cron y KV productivo. No se despliega desde el workflow Preview.
 [triggers]

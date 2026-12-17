@@ -1,19 +1,10 @@
-name: Deploy ClimaGo Worker Production (manual)
+name: Deploy ClimaGo Push Worker (controlled production)
 
 on:
-  push:
-    branches:
-      - push-notifications-infra
-    paths:
-      - 'worker.js'
-      - 'wrangler.toml'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/deploy-worker-production.yml'
   workflow_dispatch:
     inputs:
       confirm_production:
-        description: "Confirmo desplegar el Worker de alertas en producción"
+        description: "Confirmo ejecutar el despliegue controlado en producción"
         required: true
         type: boolean
         default: false
@@ -22,16 +13,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: climago-worker-production
+  group: climago-push-worker-production
   cancel-in-progress: false
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/push-notifications-infra' && (github.event_name == 'push' || inputs.confirm_production == true)
+    if: github.ref == 'refs/heads/push-notifications-infra' && inputs.confirm_production == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout authorized production candidate
+      - name: Checkout production candidate
         uses: actions/checkout@v4
         with:
           ref: push-notifications-infra
@@ -42,58 +33,114 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Validate Worker and regression tests
         run: npm run check
 
-      - name: Verify production VAPID private key exists in Cloudflare
+      - name: Detect whether the production Worker already exists
+        id: existence
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::Faltan CLOUDFLARE_API_TOKEN (GitHub Secret) o CLOUDFLARE_ACCOUNT_ID (GitHub Variable)."
-            exit 1
-          fi
-          secrets_json=$(npx wrangler secret list --name push-notifications-infra-climago-smn --format json)
-          if ! printf '%s' "$secrets_json" | node -e '
-            let s=""; process.stdin.on("data",d=>s+=d).on("end",()=>{
-              let a; try { a=JSON.parse(s) } catch { process.exit(2) }
-              const names=(Array.isArray(a)?a:[]).map(x=>x.name);
-              if (!names.includes("VAPID_SERVER_PRIVATE_KEY")) process.exit(1);
-            });
-          '; then
-            echo "::error::No se encontró VAPID_SERVER_PRIVATE_KEY en los secretos del Worker de producción. No se desplegó nada."
-            exit 1
-          fi
-          echo "Se confirmó la existencia del secreto VAPID_SERVER_PRIVATE_KEY (valor no expuesto)."
+          set -eu
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Falta CLOUDFLARE_API_TOKEN."; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Falta CLOUDFLARE_ACCOUNT_ID."; exit 1; }
 
-      - name: Deploy Worker with production Cron and KV configuration
+          status=$(curl -sS -o /tmp/workers.json -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts")
+          test "$status" = "200" || { echo "::error::Cloudflare Workers API devolvió HTTP $status."; exit 1; }
+
+          node <<'NODE'
+          const fs = require('fs');
+          const body = JSON.parse(fs.readFileSync('/tmp/workers.json', 'utf8'));
+          if (body.success !== true) throw new Error('Cloudflare API success=false');
+          const name = 'push-notifications-infra-climago-smn';
+          const exists = (body.result || []).some(worker => worker.id === name);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'exists=' + String(exists) + '\n');
+          console.log(exists ? 'El Worker ya existe: se exige configuración Push completa antes de actualizar.' :
+            'El Worker no existe: se ejecutará únicamente el bootstrap inicial.');
+          NODE
+
+      - name: Verify Push configuration before updating an existing Worker
+        if: steps.existence.outputs.exists == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          npx wrangler secret list --name push-notifications-infra-climago-smn --format json > /tmp/secrets.json
+          node <<'NODE'
+          const fs = require('fs');
+          const names = JSON.parse(fs.readFileSync('/tmp/secrets.json', 'utf8')).map(x => x.name);
+          if (!names.includes('VAPID_SERVER_PRIVATE_KEY')) {
+            throw new Error('Falta VAPID_SERVER_PRIVATE_KEY en Producción. No se actualiza el Worker.');
+          }
+          NODE
+
+          node --input-type=module <<'NODE'
+          const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
+          const [healthResponse, keyResponse] = await Promise.all([
+            fetch(base + '/?resource=health'),
+            fetch(base + '/?resource=push-public-key')
+          ]);
+          const health = await healthResponse.json();
+          const key = await keyResponse.json();
+          if (!healthResponse.ok || health.pushStorageConfigured !== true || health.pushKeysConfigured !== true) {
+            throw new Error('El Worker existente no tiene KV y ambas claves VAPID disponibles.');
+          }
+          if (!keyResponse.ok || typeof key.publicKey !== 'string' || !key.publicKey.length) {
+            throw new Error('La clave pública VAPID no está disponible en el Worker existente.');
+          }
+          console.log('Configuración Push existente verificada antes de actualizar (valores de claves no impresos).');
+          NODE
+
+      - name: Deploy production Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy
 
-      - name: Verify production Worker health and Push keys
-        env:
-          WORKER_URL: https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev
+      - name: Verify initial bootstrap
+        if: steps.existence.outputs.exists == 'false'
         run: |
           node --input-type=module <<'NODE'
-          const url = new URL(process.env.WORKER_URL);
-          url.searchParams.set('resource', 'health');
-          const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
+          const url = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev/?resource=health';
+          const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+          const body = await response.json().catch(() => null);
+          console.log('BOOTSTRAP_HEALTH=' + JSON.stringify({
+            httpStatus: response.status,
+            ok: body?.ok === true,
+            pushStorageConfigured: body?.pushStorageConfigured === true,
+            pushKeysConfigured: body?.pushKeysConfigured === true
+          }));
+          if (!response.ok || body?.ok !== true || body?.pushStorageConfigured !== true) {
+            throw new Error('El Worker se desplegó, pero no superó la comprobación básica de salud/KV.');
+          }
+          if (body.pushKeysConfigured === true) {
+            console.log('Bootstrap creado con configuración Push completa.');
+          } else {
+            console.log('::warning::Bootstrap creado. Push permanece deshabilitado hasta cargar en Producción una pareja VAPID compatible: VAPID_SERVER_PUBLIC_KEY (Variable) y VAPID_SERVER_PRIVATE_KEY (Secret). Luego volver a ejecutar este workflow para validar y actualizar.');
+          }
+          NODE
+
+      - name: Verify complete Push configuration after update
+        if: steps.existence.outputs.exists == 'true'
+        run: |
+          node --input-type=module <<'NODE'
+          const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
+          const response = await fetch(base + '/?resource=health', { signal: AbortSignal.timeout(30000) });
           const body = await response.json().catch(() => null);
           const result = {
             httpStatus: response.status,
             ok: body?.ok === true,
-            service: body?.service ?? null,
             pushStorageConfigured: body?.pushStorageConfigured === true,
-            pushKeysConfigured: body?.pushKeysConfigured === true,
-            checkedAt: body?.time ?? new Date().toISOString()
+            pushKeysConfigured: body?.pushKeysConfigured === true
           };
-          console.log('CLIMAGO_PRODUCTION_HEALTH=' + JSON.stringify(result));
+          console.log('PRODUCTION_PUSH_HEALTH=' + JSON.stringify(result));
           if (!response.ok || !result.ok || !result.pushStorageConfigured || !result.pushKeysConfigured) {
-            throw new Error('El Worker de producción no superó la verificación de salud/KV/VAPID.');
+            throw new Error('El Worker actualizado no superó la verificación completa de Push.');
           }
           NODE
