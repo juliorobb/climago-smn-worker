@@ -1,4 +1,4 @@
-name: Diagnose Cloudflare account location (read-only)
+name: Verify rotated Cloudflare token and Push configuration (read-only)
 
 on:
   push:
