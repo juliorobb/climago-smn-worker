@@ -126,3 +126,4 @@ jobs:
           }
           NODE
           echo "READ-ONLY account, Push secret-name, and endpoint discovery completed; no secrets or production configuration were changed."
+          # Ejecutar diagnóstico posterior a VAPID
