@@ -1,0 +1,100 @@
+name: Configure production VAPID pair (one-time)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_vapid_setup:
+        description: "Confirmo generar e instalar una nueva pareja VAPID en el Worker Push de Producción"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: climago-push-vapid-setup
+  cancel-in-progress: false
+
+jobs:
+  configure:
+    if: github.ref == 'refs/heads/push-notifications-infra' && inputs.confirm_vapid_setup == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Wrangler
+        run: npm install --no-save wrangler@4
+
+      - name: Confirm target Worker has no existing private VAPID secret
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          npx wrangler secret list --name push-notifications-infra-climago-smn --format json > /tmp/secrets.json
+          node <<'NODE'
+          const fs = require('fs');
+          const names = JSON.parse(fs.readFileSync('/tmp/secrets.json','utf8')).map(x=>x.name);
+          if (names.includes('VAPID_SERVER_PRIVATE_KEY')) {
+            throw new Error('Ya existe VAPID_SERVER_PRIVATE_KEY. Se cancela para no sobrescribir una clave.');
+          }
+          NODE
+
+      - name: Generate a fresh P-256 VAPID pair and install as encrypted Worker secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          node --input-type=module <<'NODE'
+          import { createECDH } from 'node:crypto';
+          import { writeFileSync } from 'node:fs';
+          const ecdh = createECDH('prime256v1');
+          ecdh.generateKeys();
+          const publicKey = ecdh.getPublicKey().toString('base64url');
+          const privateKey = ecdh.getPrivateKey().toString('base64url');
+          if (publicKey.length !== 87 || privateKey.length !== 43) {
+            throw new Error('Generated VAPID key sizes are invalid.');
+          }
+          writeFileSync('/tmp/vapid-public.txt', publicKey, {mode:0o600});
+          writeFileSync('/tmp/vapid-private.txt', privateKey, {mode:0o600});
+          console.log('Generated fresh P-256 VAPID key pair; key material suppressed.');
+          NODE
+
+          npx wrangler secret put VAPID_SERVER_PUBLIC_KEY --name push-notifications-infra-climago-smn < /tmp/vapid-public.txt
+          npx wrangler secret put VAPID_SERVER_PRIVATE_KEY --name push-notifications-infra-climago-smn < /tmp/vapid-private.txt
+          rm -f /tmp/vapid-public.txt /tmp/vapid-private.txt
+
+      - name: Verify both secret names and live endpoints
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -eu
+          npx wrangler secret list --name push-notifications-infra-climago-smn --format json > /tmp/secrets.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const names = JSON.parse(fs.readFileSync('/tmp/secrets.json','utf8')).map(x=>x.name);
+          for (const name of ['VAPID_SERVER_PUBLIC_KEY','VAPID_SERVER_PRIVATE_KEY']) {
+            if (!names.includes(name)) throw new Error('Missing installed secret: ' + name);
+          }
+          const base = 'https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev';
+          const [healthResponse,keyResponse] = await Promise.all([
+            fetch(base+'/?resource=health'),
+            fetch(base+'/?resource=push-public-key')
+          ]);
+          const health = await healthResponse.json();
+          const key = await keyResponse.json();
+          if (!healthResponse.ok || health.ok !== true || health.pushStorageConfigured !== true || health.pushKeysConfigured !== true) {
+            throw new Error('Worker health does not confirm complete Push configuration.');
+          }
+          if (!keyResponse.ok || typeof key.publicKey !== 'string' || key.publicKey.length !== 87) {
+            throw new Error('Public key endpoint did not return a valid VAPID public key.');
+          }
+          console.log('Verified: both VAPID secrets exist; health and public-key endpoints are operational. Key values were not printed.');
+          NODE
