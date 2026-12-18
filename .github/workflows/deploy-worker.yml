@@ -43,7 +43,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx wrangler preview --name integration-cap-worker-decoupled --json > preview-result.json
+          # Use the script name from wrangler.toml so Cloudflare applies this
+          # Worker's Preview environment configuration and encrypted secrets.
+          npx wrangler preview --json > preview-result.json
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const result = JSON.parse(fs.readFileSync('preview-result.json', 'utf8'));
