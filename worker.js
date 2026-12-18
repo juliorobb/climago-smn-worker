@@ -293,8 +293,11 @@ export async function runCapIngestion(env, now = Date.now()) {
     return { status: 'failed', cursor: state.cursor, total: state.urls.length, downloaded: state.downloadedDocuments, failed: state.failedDocuments, failureReasons: state.failureReasons };
   }
   const alerts = currentCapAlerts(state.alerts, Date.now());
+  // Conservamos los documentos CAP recibidos para transmitir también Update/Cancel.
+  // La vista pública consume `alerts` (solo vigentes); el puente CAP→Push consume `records`.
   const snapshot = {
     source: 'SMN / CAP', generatedAt: state.startedAt,
+    records: state.alerts,
     completedAt: new Date().toISOString(), feedItemsFound: state.urls.length,
     attemptedDocuments: state.cursor, downloadedDocuments: state.downloadedDocuments,
     failedDocuments: 0, coverageComplete: true, status: 'complete', alerts,
@@ -630,7 +633,7 @@ export async function runScheduledAlerts(env) {
   }
 
   const snapshot = await readCapSnapshot(env.ALERTS_KV);
-  const records = snapshot?.alerts || [];
+  const records = snapshot?.records || snapshot?.alerts || [];
   // currentCapAlerts descarta mensajes Cancel; se reenvían aparte para invalidar
   // el estado previo en Push. Las alertas activas siguen filtradas por lifecycle.
   const alerts = [
