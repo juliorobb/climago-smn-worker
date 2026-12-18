@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAlertLevel, isRelevantForPush, referencedIdentifiers, parseCap } from './worker.js';
+import { getAlertLevel, isRelevantForPush, referencedIdentifiers, parseCap, receiveCapAlerts } from './worker.js';
 
 const NOW = Date.parse('2026-11-15T15:00:00Z');
 const base = {
@@ -143,7 +143,7 @@ async function callReceiver(env, envelope, token = 'unit-test-token') {
 }
 
 test('CAP receiver rejects missing and invalid Bearer tokens', async () => {
-  const env = {ALERTS_KV:receiverKv(), CAP_PUSH_TOKEN:'unit-test-token'};
+  const env = {ALERTS_KV:receiverKv(), PREVIEW_INGEST_TOKEN:'unit-test-token'};
   assert.equal((await callReceiver(env, capEnvelope(receiverAlert(),'a'.repeat(64)), null)).status, 401);
   assert.equal((await callReceiver(env, capEnvelope(receiverAlert(),'a'.repeat(64)), 'wrong-token')).status, 401);
 });
@@ -155,7 +155,7 @@ test('CAP receiver rejects requests when the shared secret is not configured', a
 
 test('CAP receiver records delivery idempotency and returns duplicate on replay', async () => {
   const kv = receiverKv();
-  const env = {ALERTS_KV:kv, CAP_PUSH_TOKEN:'unit-test-token'};
+  const env = {ALERTS_KV:kv, PREVIEW_INGEST_TOKEN:'unit-test-token'};
   const envelope = capEnvelope(receiverAlert(), 'a'.repeat(64));
   const first = await callReceiver(env,envelope);
   const second = await callReceiver(env,envelope);
@@ -167,7 +167,7 @@ test('CAP receiver records delivery idempotency and returns duplicate on replay'
 });
 
 test('CAP Update supersedes every referenced alert and persists the new version', async () => {
-  const kv=receiverKv(), env={ALERTS_KV:kv,CAP_PUSH_TOKEN:'unit-test-token'};
+  const kv=receiverKv(), env={ALERTS_KV:kv,PREVIEW_INGEST_TOKEN:'unit-test-token'};
   await kv.put('cap:alert:old-alert',JSON.stringify({status:'active'}));
   const update=receiverAlert({
     identifier:'updated-alert',msgType:'Update',
@@ -180,7 +180,7 @@ test('CAP Update supersedes every referenced alert and persists the new version'
 });
 
 test('CAP Cancel invalidates referenced alert without attempting Push delivery', async () => {
-  const kv=receiverKv(), env={ALERTS_KV:kv,CAP_PUSH_TOKEN:'unit-test-token'};
+  const kv=receiverKv(), env={ALERTS_KV:kv,PREVIEW_INGEST_TOKEN:'unit-test-token'};
   await kv.put('cap:alert:old-alert',JSON.stringify({status:'active'}));
   const cancel=receiverAlert({
     identifier:'cancel-alert',msgType:'Cancel',
