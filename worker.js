@@ -615,44 +615,49 @@ async function sendAlertPush(record, alert, env) {
 
 export async function runScheduledAlerts(env) {
   if (!env.ALERTS_KV) throw new Error('Falta el binding KV ALERTS_KV.');
-  if (!env.VAPID_SERVER_PUBLIC_KEY || !env.VAPID_SERVER_PRIVATE_KEY) throw new Error('Faltan las claves VAPID.');
-  // Completa todos los lotes posibles en esta ejecución Cron. Si el SMN aplica
-  // rate limit, conserva el cursor y continúa en el siguiente Cron sin publicar
-  // snapshots parciales ni enviar avisos desde una ingesta incompleta.
+  // La ingesta y normalización CAP no dependen de VAPID ni del estado del Worker Push.
   let ingestion;
   for (let batch = 0; batch < 10; batch++) {
     ingestion = await runCapIngestion(env);
     if (ingestion.status !== 'running') break;
   }
   if (ingestion?.status !== 'complete') {
-    console.log('Push omitido: ingesta CAP global no completa', JSON.stringify(ingestion));
-    return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
+    console.log('CAP→Push omitido: ingesta global no completa', JSON.stringify(ingestion));
+    return { ingestion, pushConfigured: Boolean(env.PUSH_WORKER_URL && env.CAP_PUSH_TOKEN), delivered: 0, failed: 0 };
   }
-  const subscriptions = await listSubscriptions(env.ALERTS_KV);
-  if (!subscriptions.length) return { ingestion, subscriptions: 0, locations: 0, sent: 0 };
-  const locations = new Map();
-  for (const record of subscriptions) {
-    if (!validCoordinates(Number(record.lat), Number(record.lon)) || !validSubscription(record.subscription)) continue;
-    const key = Number(record.lat).toFixed(5) + ',' + Number(record.lon).toFixed(5);
-    if (!locations.has(key)) locations.set(key, { lat: Number(record.lat), lon: Number(record.lon), records: [] });
-    locations.get(key).records.push(record);
+  if (!env.PUSH_WORKER_URL || !env.CAP_PUSH_TOKEN) {
+    return { ingestion, pushConfigured: false, delivered: 0, failed: 0 };
   }
-  let sent = 0;
-  for (const location of locations.values()) {
-    const result = await getAlerts(location.lat, location.lon, env.ALERTS_KV);
-    const active = result.activeForLocation.filter(alert => isRelevantForPush(alert));
-    for (const record of location.records) {
-      for (const alert of active) {
-        try {
-          const outcome = await sendAlertPush(record, alert, env);
-          if (outcome.sent) sent++;
-        } catch (error) {
-          console.error('No se pudo enviar Push', record.id, alert.identifier, String(error));
-        }
-      }
+
+  const snapshot = await readCapSnapshot(env.ALERTS_KV);
+  const alerts = currentCapAlerts(snapshot?.alerts || []);
+  let delivered = 0;
+  let failed = 0;
+  for (const alert of alerts) {
+    const deliveryId = await sha256Hex([alert.sender, alert.identifier, alert.sent, alert.msgType].join('|'));
+    const response = await fetch(env.PUSH_WORKER_URL.replace(/\/$/, '') + '/internal/cap-alerts', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + env.CAP_PUSH_TOKEN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        source: 'SMN-CAP',
+        deliveryId,
+        sentAt: new Date().toISOString(),
+        alert,
+      }),
+      signal: AbortSignal.timeout(15000),
+    }).catch(error => ({ ok: false, status: 0, networkError: error }));
+    if (!response.ok) {
+      failed++;
+      console.error('CAP→Push falló', alert.identifier, response.status, response.networkError ? String(response.networkError) : '');
+      continue;
     }
+    delivered++;
   }
-  return { ingestion, subscriptions: subscriptions.length, locations: locations.size, sent };
+  return { ingestion, pushConfigured: true, delivered, failed };
 }
 
 async function officialRadar(q) {
