@@ -1,0 +1,34 @@
+name: Validate ClimaGo SMN alert branches
+
+on:
+  push:
+    branches:
+      - integration/push-cap-receiver
+      - integration/cap-worker-decoupled
+    paths:
+      - "worker.js"
+      - "worker.test.js"
+      - "package.json"
+      - ".github/workflows/validate-alerts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: Run tests
+        run: npm test
+      - name: Run syntax and full checks
+        run: npm run check
