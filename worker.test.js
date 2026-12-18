@@ -174,18 +174,23 @@ test('expired CAP alert is excluded before Push eligibility is evaluated', () =>
 });
 
 
-const capXml = (id = 'smn-fixture') => `<?xml version="1.0"?>
+const capXml = (id = 'smn-fixture') => {
+  const now = Date.now();
+  const sent = new Date(now - 60000).toISOString();
+  const expires = new Date(now + 86400000).toISOString();
+  return `<?xml version="1.0"?>
 <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
   <identifier>${id}</identifier><sender>smn.gob.ar</sender>
-  <sent>2026-12-13T10:00:00-03:00</sent><status>Actual</status>
+  <sent>${sent}</sent><status>Actual</status>
   <msgType>Alert</msgType><scope>Public</scope>
   <info><event>Tormentas</event><headline>Alerta naranja</headline>
-    <effective>2026-12-13T10:00:00-03:00</effective><expires>2026-12-14T10:00:00-03:00</expires>
+    <effective>${sent}</effective><expires>${expires}</expires>
     <urgency>Expected</urgency><certainty>Likely</certainty>
     <parameter><valueName>SAT_COLOR</valueName><value>Naranja</value></parameter>
     <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
   </info>
 </alert>`;
+};
 
 function memoryKv() {
   const values = new Map();
