@@ -342,7 +342,7 @@ test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega s
     const env = {
       ALERTS_KV:kv,
       PUSH_WORKER_URL:'https://push.example.test',
-      CAP_PUSH_TOKEN:'test-token',
+      PREVIEW_INGEST_TOKEN:'test-token',
     };
     const result = await runScheduledAlerts(env);
     assert.equal(result.ingestion.status, 'complete');
