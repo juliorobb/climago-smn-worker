@@ -630,10 +630,18 @@ export async function runScheduledAlerts(env) {
   }
 
   const snapshot = await readCapSnapshot(env.ALERTS_KV);
-  const alerts = currentCapAlerts(snapshot?.alerts || []);
+  const records = snapshot?.alerts || [];
+  // currentCapAlerts descarta mensajes Cancel; se reenvían aparte para invalidar
+  // el estado previo en Push. Las alertas activas siguen filtradas por lifecycle.
+  const alerts = [
+    ...currentCapAlerts(records),
+    ...records.filter(alert => String(alert.msgType || '').toLowerCase() === 'cancel' &&
+      String(alert.status || '').toLowerCase() === 'actual'),
+  ];
+  const uniqueAlerts = [...new Map(alerts.map(alert => [alert.identifier, alert])).values()];
   let delivered = 0;
   let failed = 0;
-  for (const alert of alerts) {
+  for (const alert of uniqueAlerts) {
     const deliveryId = await sha256Hex([alert.sender, alert.identifier, alert.sent, alert.msgType].join('|'));
     const response = await fetch(env.PUSH_WORKER_URL.replace(/\/$/, '') + '/internal/cap-alerts', {
       method: 'POST',
