@@ -357,3 +357,34 @@ test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega s
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test('CAP Cancel is forwarded even though it is excluded from the active alert snapshot', async () => {
+  const originalFetch=globalThis.fetch, kv=memoryKv();
+  const alertXml=capXml('alert-to-cancel');
+  const cancelXml=`<?xml version="1.0"?>
+  <alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+    <identifier>cancel-message</identifier><sender>smn.gob.ar</sender>
+    <sent>2026-12-18T12:05:00Z</sent><status>Actual</status>
+    <msgType>Cancel</msgType><scope>Public</scope>
+    <references>smn.gob.ar,alert-to-cancel,2026-12-18T12:00:00Z</references>
+  </alert>`;
+  let received=[];
+  globalThis.fetch=async (url,options={})=>{
+    const target=String(url);
+    if(target.includes('AR.php')) return new Response('<a href="/CAP/alert.xml">a</a><a href="/CAP/cancel.xml">c</a>');
+    if(target.endsWith('/CAP/alert.xml')) return new Response(alertXml);
+    if(target.endsWith('/CAP/cancel.xml')) return new Response(cancelXml);
+    if(target==='https://push.example.test/internal/cap-alerts'){
+      received.push(JSON.parse(options.body).alert.msgType);
+      return new Response('{"status":"processed"}',{status:200});
+    }
+    throw new Error('Solicitud inesperada: '+target);
+  };
+  try{
+    const result=await runScheduledAlerts({ALERTS_KV:kv,PUSH_WORKER_URL:'https://push.example.test',PREVIEW_INGEST_TOKEN:'test-token'});
+    assert.equal(result.ingestion.status,'complete');
+    assert.deepEqual(received,['Cancel']);
+    assert.equal(result.delivered,1);
+  }finally{globalThis.fetch=originalFetch;}
+});
