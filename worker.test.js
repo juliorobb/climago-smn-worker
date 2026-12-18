@@ -335,7 +335,17 @@ test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega s
     const target = String(url);
     if (target.includes('AR.php')) return new Response('<html>' + Array.from({length:41}, (_, i) => '<a href="/CAP/e2e-'+i+'.xml">doc</a>').join('') + '</html>');
     if (/\/CAP\/e2e-\d+\.xml$/.test(target)) return new Response(xml, {status:200});
-    if (target === 'https://push.example.test/internal/cap-alerts') {\n      pushRequests++;\n      assert.equal(options.method, 'POST');\n      assert.equal(options.headers.Authorization, 'Bearer test-token');\n      const envelope = JSON.parse(options.body);\n      assert.equal(envelope.schemaVersion, 1);\n      assert.equal(envelope.source, 'SMN-CAP');\n      if (receivedDeliveries.has(envelope.deliveryId)) return new Response(JSON.stringify({status:'duplicate'}), {status:200});\n      receivedDeliveries.add(envelope.deliveryId);\n      return new Response(JSON.stringify({status:'processed'}), {status:200});\n    }
+    if (target === 'https://push.example.test/internal/cap-alerts') {
+      pushRequests++;
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, 'Bearer test-token');
+      const envelope = JSON.parse(options.body);
+      assert.equal(envelope.schemaVersion, 1);
+      assert.equal(envelope.source, 'SMN-CAP');
+      if (receivedDeliveries.has(envelope.deliveryId)) return new Response(JSON.stringify({status:'duplicate'}), {status:200});
+      receivedDeliveries.add(envelope.deliveryId);
+      return new Response(JSON.stringify({status:'processed'}), {status:200});
+    }
     throw new Error('Solicitud inesperada en la prueba E2E: '+target);
   };
   try {
@@ -347,11 +357,16 @@ test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega s
     const result = await runScheduledAlerts(env);
     assert.equal(result.ingestion.status, 'complete');
     assert.equal(result.ingestion.downloaded, 41);
-    assert.equal(result.pushConfigured, true);\n    assert.equal(result.delivered, 1);\n    assert.equal(result.failed, 0);\n    assert.equal(pushRequests, 1);
+    assert.equal(result.pushConfigured, true);
+    assert.equal(result.delivered, 1);
+    assert.equal(result.failed, 0);
+    assert.equal(pushRequests, 1);
     const second = await runScheduledAlerts(env);
     assert.equal(second.ingestion.status, 'complete');
     assert.equal(second.ingestion.downloaded, 41);
-    assert.equal(second.delivered, 1);\n    assert.equal(pushRequests, 2);\n    assert.equal(receivedDeliveries.size, 1, 'el receptor debe reconocer la entrega repetida');
+    assert.equal(second.delivered, 1);
+    assert.equal(pushRequests, 2);
+    assert.equal(receivedDeliveries.size, 1, 'el receptor debe reconocer la entrega repetida');
   } finally {
     globalThis.fetch = originalFetch;
   }
