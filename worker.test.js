@@ -315,20 +315,6 @@ test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega s
       <area><areaDesc>Córdoba</areaDesc><polygon>-32,-65 -31,-65 -31,-64 -32,-64 -32,-65</polygon></area>
     </info>
   </alert>`;
-  const endpoint = 'https://push.example.test/subscription/e2e';
-  const b64url = bytes => Buffer.from(bytes).toString('base64url');
-  const vapidPair = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, true, ['sign','verify']);
-  const vapidJwk = await crypto.subtle.exportKey('jwk', vapidPair.privateKey);
-  const vapidPublicKey = new Uint8Array(65);
-  vapidPublicKey[0] = 4;
-  vapidPublicKey.set(Buffer.from(vapidJwk.x, 'base64url'), 1);
-  vapidPublicKey.set(Buffer.from(vapidJwk.y, 'base64url'), 33);
-  const subPair = await crypto.subtle.generateKey({name:'ECDH', namedCurve:'P-256'}, true, ['deriveBits']);
-  const subPublicKey = await crypto.subtle.exportKey('raw', subPair.publicKey);
-  const subscription = {endpoint, keys:{p256dh:b64url(new Uint8Array(subPublicKey)), auth:b64url(crypto.getRandomValues(new Uint8Array(16)))}};
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
-  const id = [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-  await kv.put('subscription:'+id, JSON.stringify({id, subscription, lat:-31.42, lon:-64.18, locationName:'Córdoba'}));
   let pushRequests = 0;
   const receivedDeliveries = new Set();
   globalThis.fetch = async (url, options = {}) => {
