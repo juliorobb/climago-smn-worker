@@ -102,3 +102,93 @@ test('no envía Push si CAP no informa vencimiento verificable', () => {
   const { expires, ...withoutExpiry } = base;
   assert.equal(isRelevantForPush(withoutExpiry, NOW), false);
 });
+
+
+function receiverKv() {
+  const values = new Map();
+  return {
+    async get(key) { return values.get(key) ?? null; },
+    async put(key, value) { values.set(key, String(value)); },
+    async delete(key) { values.delete(key); },
+    async list({prefix = '', limit = 1000} = {}) {
+      return { keys: [...values.keys()].filter(key => key.startsWith(prefix)).slice(0, limit).map(name => ({name})), list_complete: true };
+    },
+  };
+}
+
+function capEnvelope(alert, deliveryId) {
+  return {
+    schemaVersion: 1, source: 'SMN-CAP', deliveryId,
+    sentAt: '2026-12-18T12:00:00.000Z', alert,
+  };
+}
+
+const receiverAlert = (overrides = {}) => ({
+  identifier: 'receiver-alert-1', sender: 'smn.gob.ar',
+  sent: '2026-12-18T12:00:00Z', status: 'Actual', msgType: 'Alert',
+  references: '', event: 'Tormentas', headline: 'Alerta naranja',
+  description: 'Prueba', severity: 'Severe', urgency: 'Immediate',
+  certainty: 'Likely', effective: '2026-12-18T11:00:00Z',
+  expires: '2026-12-18T18:00:00Z',
+  areas: [], parameters: [{name:'SAT_COLOR',value:'Naranja'}],
+  ...overrides,
+});
+
+async function callReceiver(env, envelope, token = 'unit-test-token') {
+  const headers = {'Content-Type':'application/json'};
+  if (token !== null) headers.Authorization = 'Bearer ' + token;
+  return receiveCapAlerts(new Request('https://push.example.test/internal/cap-alerts', {
+    method:'POST', headers, body:JSON.stringify(envelope),
+  }), env);
+}
+
+test('CAP receiver rejects missing and invalid Bearer tokens', async () => {
+  const env = {ALERTS_KV:receiverKv(), CAP_PUSH_TOKEN:'unit-test-token'};
+  assert.equal((await callReceiver(env, capEnvelope(receiverAlert(),'a'.repeat(64)), null)).status, 401);
+  assert.equal((await callReceiver(env, capEnvelope(receiverAlert(),'a'.repeat(64)), 'wrong-token')).status, 401);
+});
+
+test('CAP receiver rejects requests when the shared secret is not configured', async () => {
+  const response = await callReceiver({ALERTS_KV:receiverKv()}, capEnvelope(receiverAlert(),'a'.repeat(64)));
+  assert.equal(response.status, 503);
+});
+
+test('CAP receiver records delivery idempotency and returns duplicate on replay', async () => {
+  const kv = receiverKv();
+  const env = {ALERTS_KV:kv, CAP_PUSH_TOKEN:'unit-test-token'};
+  const envelope = capEnvelope(receiverAlert(), 'a'.repeat(64));
+  const first = await callReceiver(env,envelope);
+  const second = await callReceiver(env,envelope);
+  assert.equal(first.status,200);
+  assert.equal((await first.json()).status,'processed');
+  assert.equal(second.status,200);
+  assert.equal((await second.json()).status,'duplicate');
+  assert.ok(await kv.get('cap:alert:receiver-alert-1'));
+});
+
+test('CAP Update supersedes every referenced alert and persists the new version', async () => {
+  const kv=receiverKv(), env={ALERTS_KV:kv,CAP_PUSH_TOKEN:'unit-test-token'};
+  await kv.put('cap:alert:old-alert',JSON.stringify({status:'active'}));
+  const update=receiverAlert({
+    identifier:'updated-alert',msgType:'Update',
+    references:'smn.gob.ar,old-alert,2026-12-18T11:00:00Z',
+  });
+  const response=await callReceiver(env,capEnvelope(update,'b'.repeat(64)));
+  assert.equal(response.status,200);
+  assert.equal(JSON.parse(await kv.get('cap:alert:old-alert')).status,'superseded');
+  assert.equal(JSON.parse(await kv.get('cap:alert:updated-alert')).status,'active');
+});
+
+test('CAP Cancel invalidates referenced alert without attempting Push delivery', async () => {
+  const kv=receiverKv(), env={ALERTS_KV:kv,CAP_PUSH_TOKEN:'unit-test-token'};
+  await kv.put('cap:alert:old-alert',JSON.stringify({status:'active'}));
+  const cancel=receiverAlert({
+    identifier:'cancel-alert',msgType:'Cancel',
+    references:'smn.gob.ar,old-alert,2026-12-18T11:00:00Z',
+    areas:[],parameters:[],
+  });
+  const response=await callReceiver(env,capEnvelope(cancel,'c'.repeat(64)));
+  assert.equal(response.status,200);
+  assert.equal(JSON.parse(await kv.get('cap:alert:old-alert')).status,'cancelled');
+  assert.equal(await kv.get('cap:alert:cancel-alert'),null);
+});
