@@ -577,10 +577,10 @@ function alertAffectsCoordinates(alert, lat, lon) {
 }
 
 export async function receiveCapAlerts(request, env, now = Date.now()) {
-  if (!env.CAP_PUSH_TOKEN) return json({ error: 'Autenticación CAP→Push no configurada.' }, 503, { 'Cache-Control': 'no-store' });
+  if (!env.PREVIEW_INGEST_TOKEN) return json({ error: 'Autenticación CAP→Push no configurada.' }, 503, { 'Cache-Control': 'no-store' });
   const authorization = request.headers.get('Authorization') || '';
   const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-  if (!sameSecret(supplied, env.CAP_PUSH_TOKEN)) return json({ error: 'No autorizado.' }, 401, { 'Cache-Control': 'no-store' });
+  if (!sameSecret(supplied, env.PREVIEW_INGEST_TOKEN)) return json({ error: 'No autorizado.' }, 401, { 'Cache-Control': 'no-store' });
   if (!env.ALERTS_KV) return json({ error: 'El almacenamiento Push no está configurado.' }, 503, { 'Cache-Control': 'no-store' });
 
   const length = Number(request.headers.get('Content-Length') || 0);
