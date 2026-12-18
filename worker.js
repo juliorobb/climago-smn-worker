@@ -623,9 +623,9 @@ export async function runScheduledAlerts(env) {
   }
   if (ingestion?.status !== 'complete') {
     console.log('CAP→Push omitido: ingesta global no completa', JSON.stringify(ingestion));
-    return { ingestion, pushConfigured: Boolean(env.PUSH_WORKER_URL && env.CAP_PUSH_TOKEN), delivered: 0, failed: 0 };
+    return { ingestion, pushConfigured: Boolean(env.PUSH_WORKER_URL && env.PREVIEW_INGEST_TOKEN), delivered: 0, failed: 0 };
   }
-  if (!env.PUSH_WORKER_URL || !env.CAP_PUSH_TOKEN) {
+  if (!env.PUSH_WORKER_URL || !env.PREVIEW_INGEST_TOKEN) {
     return { ingestion, pushConfigured: false, delivered: 0, failed: 0 };
   }
 
@@ -638,7 +638,7 @@ export async function runScheduledAlerts(env) {
     const response = await fetch(env.PUSH_WORKER_URL.replace(/\/$/, '') + '/internal/cap-alerts', {
       method: 'POST',
       headers: {
-        'Authorization': 'Bearer ' + env.CAP_PUSH_TOKEN,
+        'Authorization': 'Bearer ' + env.PREVIEW_INGEST_TOKEN,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
