@@ -537,6 +537,106 @@ async function runScheduledAlerts(env) {
   return { subscriptions: subscriptions.length, locations: locations.size, sent };
 }
 
+
+const CAP_DELIVERY_PREFIX = 'cap:delivery:';
+const CAP_ALERT_PREFIX = 'cap:alert:';
+
+function sameSecret(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function validIncomingCapAlert(alert) {
+  return alert && typeof alert === 'object' &&
+    typeof alert.identifier === 'string' && alert.identifier.length > 0 && alert.identifier.length <= 512 &&
+    typeof alert.sender === 'string' && alert.sender.length > 0 &&
+    typeof alert.sent === 'string' && Number.isFinite(Date.parse(alert.sent)) &&
+    alert.status === 'Actual' &&
+    ['Alert', 'Update', 'Cancel'].includes(alert.msgType) &&
+    typeof alert.references === 'string' &&
+    Array.isArray(alert.areas) &&
+    Array.isArray(alert.parameters);
+}
+
+function pointInRing(lon, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if (((yi > lat) !== (yj > lat)) && lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function alertAffectsCoordinates(alert, lat, lon) {
+  return (alert.areas || []).some(area => {
+    const polygons = area.geometry?.coordinates || [];
+    return polygons.some(polygon => polygon.some(ring => pointInRing(lon, lat, ring)));
+  });
+}
+
+export async function receiveCapAlerts(request, env, now = Date.now()) {
+  if (!env.CAP_PUSH_TOKEN) return json({ error: 'Autenticación CAP→Push no configurada.' }, 503, { 'Cache-Control': 'no-store' });
+  const authorization = request.headers.get('Authorization') || '';
+  const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  if (!sameSecret(supplied, env.CAP_PUSH_TOKEN)) return json({ error: 'No autorizado.' }, 401, { 'Cache-Control': 'no-store' });
+  if (!env.ALERTS_KV) return json({ error: 'El almacenamiento Push no está configurado.' }, 503, { 'Cache-Control': 'no-store' });
+
+  const length = Number(request.headers.get('Content-Length') || 0);
+  if (length > 256 * 1024) return json({ error: 'Solicitud demasiado grande.' }, 413, { 'Cache-Control': 'no-store' });
+  let body;
+  try { body = await request.json(); } catch { return json({ error: 'JSON inválido.' }, 400, { 'Cache-Control': 'no-store' }); }
+  if (body?.schemaVersion !== 1 || body?.source !== 'SMN-CAP' ||
+      typeof body.deliveryId !== 'string' || !/^[a-f0-9]{64}$/.test(body.deliveryId) ||
+      !validIncomingCapAlert(body.alert)) {
+    return json({ error: 'Contrato CAP→Push inválido.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+
+  const deliveryKey = CAP_DELIVERY_PREFIX + body.deliveryId;
+  if (await env.ALERTS_KV.get(deliveryKey)) {
+    return json({ ok: true, status: 'duplicate', deliveryId: body.deliveryId }, 200, { 'Cache-Control': 'no-store' });
+  }
+
+  const alert = body.alert;
+  const refs = referencedIdentifiers(alert.references);
+  if (alert.msgType === 'Cancel') {
+    for (const identifier of refs) {
+      await env.ALERTS_KV.put(CAP_ALERT_PREFIX + identifier, JSON.stringify({ status: 'cancelled', by: alert.identifier, updatedAt: new Date(now).toISOString() }));
+    }
+  } else {
+    for (const identifier of refs) {
+      await env.ALERTS_KV.put(CAP_ALERT_PREFIX + identifier, JSON.stringify({ status: 'superseded', by: alert.identifier, updatedAt: new Date(now).toISOString() }));
+    }
+    await env.ALERTS_KV.put(CAP_ALERT_PREFIX + alert.identifier, JSON.stringify({ status: 'active', alert, updatedAt: new Date(now).toISOString() }));
+  }
+
+  let sent = 0;
+  let failed = 0;
+  if (alert.msgType !== 'Cancel' && isRelevantForPush({ ...alert, affectsLocation: true }, now)) {
+    const subscriptions = await listSubscriptions(env.ALERTS_KV);
+    for (const record of subscriptions) {
+      const lat = Number(record.lat), lon = Number(record.lon);
+      if (!validCoordinates(lat, lon) || !validSubscription(record.subscription) ||
+          !alertAffectsCoordinates(alert, lat, lon)) continue;
+      try {
+        const outcome = await sendAlertPush(record, { ...alert, affectsLocation: true }, env);
+        if (outcome.sent) sent++;
+      } catch (error) {
+        failed++;
+        console.error('No se pudo enviar CAP→Push', record.id, alert.identifier, String(error));
+      }
+    }
+  }
+
+  // Marcar entrega al final. Si hubo fallos de Push, se deja reintentable;
+  // la deduplicación por suscripción/identifier evita reenviar los ya aceptados.
+  if (failed === 0) {
+    await env.ALERTS_KV.put(deliveryKey, JSON.stringify({ processedAt: new Date(now).toISOString(), identifier: alert.identifier, msgType: alert.msgType }));
+  }
+  return json({ ok: true, status: failed ? 'partial' : 'processed', deliveryId: body.deliveryId, sent, failed }, failed ? 503 : 200, { 'Cache-Control': 'no-store' });
+}
+
 async function officialRadar(q) {
   const viewer = 'https://www.smn.gob.ar/radar/responsiveFrame';
   if (q.resource === 'radar-snapshot') {
@@ -572,6 +672,8 @@ export default {
     }
 
     try {
+      if (url.pathname === '/internal/cap-alerts' && request.method === 'POST') return await receiveCapAlerts(request, env);
+      if (url.pathname === '/internal/cap-alerts') return json({ error: 'Método no permitido.' }, 405, { 'Cache-Control': 'no-store' });
       if (q.resource === 'push-public-key' && request.method === 'GET') {
         if (!env.VAPID_SERVER_PUBLIC_KEY) return json({ error: 'La clave pública VAPID todavía no está configurada.' }, 503);
         return jsonForOrigin({ publicKey: env.VAPID_SERVER_PUBLIC_KEY }, 200, request, env, { 'Cache-Control': 'public, max-age=3600' });
