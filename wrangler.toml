@@ -1,6 +1,7 @@
 name = "push-notifications-infra-climago-smn"
 main = "worker.js"
 compatibility_date = "2026-11-02"
+preview_urls = true
 
 # Cron: consulta avisos CAP cada 10 minutos (Cloudflare ejecuta cron en UTC).
 [triggers]
