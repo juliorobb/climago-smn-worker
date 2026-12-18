@@ -711,7 +711,7 @@ async function runPreviewConnectionProbe(env) {
     parameters: [],
   };
   const deliveryId = await sha256Hex([alert.sender, alert.identifier, alert.sent, alert.msgType].join('|'));
-  const response = await fetch(env.PUSH_WORKER_URL.replace(/\\/$/, '') + '/internal/cap-alerts', {
+  const response = await fetch(env.PUSH_WORKER_URL.replace(/\/$/, '') + '/internal/cap-alerts', {
     method: 'POST',
     headers: {
       'Authorization': 'Bearer ' + env.PREVIEW_INGEST_TOKEN,
