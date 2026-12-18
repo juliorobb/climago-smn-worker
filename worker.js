@@ -691,6 +691,51 @@ async function officialRadar(q) {
 }
 
 
+async function runPreviewConnectionProbe(env) {
+  if (env.APP_ENV !== 'preview') return json({ error: 'No encontrado.' }, 404, { 'Cache-Control': 'no-store' });
+  if (!env.PUSH_WORKER_URL || !env.PREVIEW_INGEST_TOKEN) {
+    return json({ error: 'Falta la configuración CAP→Push de Preview.' }, 503, { 'Cache-Control': 'no-store' });
+  }
+
+  // Cancel sintético sin referencias: comprueba URL, autenticación, contrato e idempotencia
+  // sin generar notificaciones ni modificar alertas reales.
+  const alert = {
+    identifier: 'urn:climago:preview-connection-probe',
+    sender: 'climago-preview@climago.app',
+    sent: '2026-12-18T00:00:00.000Z',
+    status: 'Actual',
+    msgType: 'Cancel',
+    scope: 'Public',
+    references: '',
+    areas: [],
+    parameters: [],
+  };
+  const deliveryId = await sha256Hex([alert.sender, alert.identifier, alert.sent, alert.msgType].join('|'));
+  const response = await fetch(env.PUSH_WORKER_URL.replace(/\\/$/, '') + '/internal/cap-alerts', {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + env.PREVIEW_INGEST_TOKEN,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      schemaVersion: 1,
+      source: 'SMN-CAP',
+      deliveryId,
+      sentAt: new Date().toISOString(),
+      alert,
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const result = await response.json().catch(() => null);
+  return json({
+    ok: response.ok,
+    httpStatus: response.status,
+    receiver: result,
+    probe: 'synthetic-cancel-without-references',
+    pushNotificationSent: false,
+  }, response.ok ? 200 : 502, { 'Cache-Control': 'no-store' });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url), q = Object.fromEntries(url.searchParams.entries());
@@ -706,6 +751,8 @@ export default {
     }
 
     try {
+      if (url.pathname === '/internal/preview-connection-probe' && request.method === 'POST') return await runPreviewConnectionProbe(env);
+      if (url.pathname === '/internal/preview-connection-probe') return json({ error: 'Método no permitido.' }, 405, { 'Cache-Control': 'no-store' });
       if (q.resource === 'push-public-key' && request.method === 'GET') {
         if (!env.VAPID_SERVER_PUBLIC_KEY) return json({ error: 'La clave pública VAPID todavía no está configurada.' }, 503);
         return jsonForOrigin({ publicKey: env.VAPID_SERVER_PUBLIC_KEY }, 200, request, env, { 'Cache-Control': 'public, max-age=3600' });
