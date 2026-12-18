@@ -297,7 +297,7 @@ test('la consulta de alertas filtra por geometría del snapshot sin consultar al
 });
 
 
-test('recorrido automático completo: CAP oficial simulado → snapshot → filtro Córdoba → Push → deduplicación', async () => {
+test('CAP se procesa y se reenvía al Worker Push sin claves VAPID; la entrega se deduplica en el receptor', async () => {
   const originalFetch = globalThis.fetch;
   const kv = memoryKv();
   const now = Date.now();
@@ -330,34 +330,28 @@ test('recorrido automático completo: CAP oficial simulado → snapshot → filt
   const id = [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
   await kv.put('subscription:'+id, JSON.stringify({id, subscription, lat:-31.42, lon:-64.18, locationName:'Córdoba'}));
   let pushRequests = 0;
-  globalThis.fetch = async url => {
+  const receivedDeliveries = new Set();
+  globalThis.fetch = async (url, options = {}) => {
     const target = String(url);
     if (target.includes('AR.php')) return new Response('<html>' + Array.from({length:41}, (_, i) => '<a href="/CAP/e2e-'+i+'.xml">doc</a>').join('') + '</html>');
     if (/\/CAP\/e2e-\d+\.xml$/.test(target)) return new Response(xml, {status:200});
-    if (target === endpoint) { pushRequests++; return new Response('', {status:201}); }
+    if (target === 'https://push.example.test/internal/cap-alerts') {\n      pushRequests++;\n      assert.equal(options.method, 'POST');\n      assert.equal(options.headers.Authorization, 'Bearer test-token');\n      const envelope = JSON.parse(options.body);\n      assert.equal(envelope.schemaVersion, 1);\n      assert.equal(envelope.source, 'SMN-CAP');\n      if (receivedDeliveries.has(envelope.deliveryId)) return new Response(JSON.stringify({status:'duplicate'}), {status:200});\n      receivedDeliveries.add(envelope.deliveryId);\n      return new Response(JSON.stringify({status:'processed'}), {status:200});\n    }
     throw new Error('Solicitud inesperada en la prueba E2E: '+target);
   };
   try {
     const env = {
       ALERTS_KV:kv,
-      VAPID_SUBJECT:'mailto:test@climago.app',
-      VAPID_SERVER_PUBLIC_KEY:b64url(vapidPublicKey),
-      VAPID_SERVER_PRIVATE_KEY:vapidJwk.d,
+      PUSH_WORKER_URL:'https://push.example.test',
+      CAP_PUSH_TOKEN:'test-token',
     };
     const result = await runScheduledAlerts(env);
     assert.equal(result.ingestion.status, 'complete');
     assert.equal(result.ingestion.downloaded, 41);
-    assert.equal(result.subscriptions, 1);
-    assert.equal(result.locations, 1);
-    assert.equal(result.sent, 1);
-    assert.equal(pushRequests, 1);
-    const history = JSON.parse(await kv.get('sent:'+id));
-    assert.ok(history[identifier], 'el identificador debe persistirse para deduplicar');
+    assert.equal(result.pushConfigured, true);\n    assert.equal(result.delivered, 1);\n    assert.equal(result.failed, 0);\n    assert.equal(pushRequests, 1);
     const second = await runScheduledAlerts(env);
     assert.equal(second.ingestion.status, 'complete');
     assert.equal(second.ingestion.downloaded, 41);
-    assert.equal(second.sent, 0);
-    assert.equal(pushRequests, 1, 'el mismo aviso no debe enviarse dos veces');
+    assert.equal(second.delivered, 1);\n    assert.equal(pushRequests, 2);\n    assert.equal(receivedDeliveries.size, 1, 'el receptor debe reconocer la entrega repetida');
   } finally {
     globalThis.fetch = originalFetch;
   }
