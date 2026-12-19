@@ -1,6 +1,7 @@
 name = "climago-smn"
 main = "worker.js"
 compatibility_date = "2026-11-02"
+compatibility_flags = ["global_fetch_strictly_public"]
 preview_urls = true
 
 # Producción: cron y KV productivo. No se despliega desde el workflow Preview.
