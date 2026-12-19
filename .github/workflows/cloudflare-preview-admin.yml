@@ -149,7 +149,7 @@ jobs:
           const post=await fetch(pushUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(20000)});
           const postBody=await post.text();
           console.log('PUSH_RECEIVER_POST_ROUTE='+JSON.stringify({httpStatus:post.status,body:postBody.slice(0,500)}));
-          if(post.status!==503) throw new Error('El POST no alcanzó el handler receptor sin autenticación (se esperaba 503; no se envía ningún dato válido).');
+          if(post.status!==401) throw new Error('El POST no alcanzó el control de autenticación del handler receptor (se esperaba 401 sin Bearer token).');
           const capUrl=process.env.CLIMAGO_CAP_PREVIEW_URL+'/internal/preview-connection-probe';
           const c=await fetch(capUrl,{method:'POST',headers:{Accept:'application/json'},signal:AbortSignal.timeout(30000)});
           const result=await c.json().catch(()=>null);
