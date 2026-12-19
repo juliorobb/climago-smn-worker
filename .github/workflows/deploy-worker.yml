@@ -39,7 +39,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-package-lock --no-audit --no-fund
 
       - name: Validate CAP Worker and regression tests
         run: npm run check
