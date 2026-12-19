@@ -146,6 +146,10 @@ jobs:
           const body=await r.text();
           console.log('PUSH_RECEIVER_ROUTE='+JSON.stringify({httpStatus:r.status,body:body.slice(0,500)}));
           if(r.status!==405) throw new Error('La ruta receptora no está registrada en Push Preview (se esperaba 405 para GET y no 404).');
+          const post=await fetch(pushUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(20000)});
+          const postBody=await post.text();
+          console.log('PUSH_RECEIVER_POST_ROUTE='+JSON.stringify({httpStatus:post.status,body:postBody.slice(0,500)}));
+          if(post.status!==503) throw new Error('El POST no alcanzó el handler receptor sin autenticación (se esperaba 503; no se envía ningún dato válido).');
           const capUrl=process.env.CLIMAGO_CAP_PREVIEW_URL+'/internal/preview-connection-probe';
           const c=await fetch(capUrl,{method:'POST',headers:{Accept:'application/json'},signal:AbortSignal.timeout(30000)});
           const result=await c.json().catch(()=>null);
