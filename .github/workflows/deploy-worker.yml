@@ -1,10 +1,16 @@
-name: Deploy ClimaGo Worker Preview (manual)
+name: Deploy ClimaGo Worker Preview (integration only)
 
 on:
+  push:
+    branches:
+      - integration/cap-worker-decoupled
+    paths:
+      - "**"
+      - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
     inputs:
       confirm_preview:
-        description: "Confirmo publicar una Preview aislada, sin desplegar producción"
+        description: "Confirmo publicar únicamente la Preview de integración, nunca producción"
         required: true
         type: boolean
         default: false
@@ -18,7 +24,7 @@ concurrency:
 
 jobs:
   preview:
-    if: github.ref == 'refs/heads/integration/cap-worker-decoupled' && inputs.confirm_preview == true
+    if: github.ref == 'refs/heads/integration/cap-worker-decoupled' && (github.event_name == 'push' || inputs.confirm_preview == true)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,30 +39,51 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Validate CAP Worker and regression tests
         run: npm run check
 
-      - name: Deploy isolated CAP Worker Preview (never production)
+      - name: Deploy the branch Preview under the existing climago-smn Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          # Use the script name from wrangler.toml so Cloudflare applies this
-          # Worker's Preview environment configuration and encrypted secrets.
-          npx wrangler preview --json > preview-result.json
+          set -euo pipefail
+          npx wrangler preview --name integration-cap-worker-decoupled --worker-name climago-smn --json > preview-result.json
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const result = JSON.parse(fs.readFileSync('preview-result.json', 'utf8'));
           const url = result?.preview?.urls?.[0];
           if (!url || !url.startsWith('https://')) throw new Error('Wrangler no devolvió una URL Preview válida.');
+          if (!url.includes('integration-cap-worker-decoupled-climago-smn')) {
+            throw new Error('La URL devuelta no corresponde a la Preview esperada de climago-smn: ' + url);
+          }
           fs.appendFileSync(process.env.GITHUB_ENV, 'CLIMAGO_CAP_PREVIEW_URL=' + url + '\n');
           console.log('CAP_PREVIEW_URL=' + url);
           NODE
 
+      - name: Verify Preview has the required shared secret (name only; never print value)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx wrangler preview secret list --name integration-cap-worker-decoupled --worker-name climago-smn --json > preview-secrets.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const raw = JSON.parse(fs.readFileSync('preview-secrets.json', 'utf8'));
+          const entries = Array.isArray(raw) ? raw : (raw.secrets ?? raw.result ?? []);
+          const names = entries.map(item => typeof item === 'string' ? item : item.name).filter(Boolean);
+          console.log('PREVIEW_SECRET_NAMES=' + JSON.stringify(names));
+          if (!names.includes('PREVIEW_INGEST_TOKEN')) {
+            throw new Error('La Preview CAP no tiene el secreto PREVIEW_INGEST_TOKEN. Debe agregarse en esa Preview de Cloudflare.');
+          }
+          NODE
+
       - name: Verify authenticated CAP to Push Preview connection without sending Push
         run: |
+          set -euo pipefail
           node --input-type=module <<'NODE'
           const url = process.env.CLIMAGO_CAP_PREVIEW_URL + '/internal/preview-connection-probe';
           const response = await fetch(url, {
