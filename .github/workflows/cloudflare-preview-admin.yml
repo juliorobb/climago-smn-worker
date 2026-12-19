@@ -1,0 +1,155 @@
+name: ClimaGo Cloudflare Preview Admin (integration only)
+
+on:
+  push:
+    branches:
+      - integration/cap-worker-decoupled
+    paths:
+      - ".github/workflows/cloudflare-preview-admin.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Operación limitada a Workers Preview"
+        required: true
+        type: choice
+        options:
+          - inspect
+          - refresh_previews
+        default: inspect
+
+permissions:
+  contents: read
+
+concurrency:
+  group: climago-cloudflare-preview-admin
+  cancel-in-progress: false
+
+jobs:
+  inspect-and-repair-preview:
+    if: github.ref == 'refs/heads/integration/cap-worker-decoupled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      ADMIN_ACTION: ${{ github.event_name == 'push' && 'refresh_previews' || inputs.action }}
+    steps:
+      - name: Checkout CAP integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/cap-worker-decoupled
+          path: cap
+
+      - name: Checkout Push integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/push-cap-receiver
+          path: push
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate both Workers
+        run: |
+          set -euo pipefail
+          (cd cap && npm install --no-package-lock --no-audit --no-fund && npm run check)
+          (cd push && npm install --no-package-lock --no-audit --no-fund && npm run check)
+
+      - name: Inspect Cloudflare account, Worker identities, Preview environments, versions and deployments
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const base = 'https://api.cloudflare.com/client/v4';
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          if (!account || !token) throw new Error('Faltan CLOUDFLARE_ACCOUNT_ID o CLOUDFLARE_API_TOKEN en GitHub Actions.');
+          async function cf(path) {
+            const r = await fetch(base + path, {headers:{Authorization:'Bearer '+token}});
+            const body = await r.json().catch(()=>({}));
+            if (!r.ok || body.success !== true) {
+              const errors = (body.errors || []).map(x => ({code:x.code,message:x.message}));
+              throw new Error('Cloudflare API '+r.status+' en '+path+': '+JSON.stringify(errors));
+            }
+            return body.result;
+          }
+          const wanted = ['climago-smn','push-notifications-infra-climago-smn'];
+          const workers = await cf('/accounts/'+account+'/workers/workers?per_page=100');
+          const found = new Map((workers || []).map(w => [w.id || w.name, w]));
+          for (const name of wanted) {
+            const worker = (workers || []).find(w => w.id === name || w.name === name);
+            if (!worker) {
+              console.log(JSON.stringify({worker:name,exists:false}));
+              continue;
+            }
+            const id = worker.id || worker.name;
+            const [previews, versions] = await Promise.all([
+              cf('/accounts/'+account+'/workers/workers/'+encodeURIComponent(id)+'/previews'),
+              cf('/accounts/'+account+'/workers/workers/'+encodeURIComponent(id)+'/versions?per_page=10')
+            ]);
+            const previewList = Array.isArray(previews) ? previews : (previews.previews || previews.result || []);
+            const versionList = Array.isArray(versions) ? versions : (versions.versions || versions.result || []);
+            const previewDetails = [];
+            for (const p of previewList) {
+              const pid = p.id || p.preview_id;
+              if (!pid) continue;
+              try {
+                const deployments = await cf('/accounts/'+account+'/workers/workers/'+encodeURIComponent(id)+'/previews/'+encodeURIComponent(pid)+'/deployments');
+                previewDetails.push({id:pid,name:p.name || p.branch || null,created_on:p.created_on || null,deployments});
+              } catch (e) {
+                previewDetails.push({id:pid,error:String(e)});
+              }
+            }
+            console.log(JSON.stringify({
+              worker:{name:worker.name || name,id,created_on:worker.created_on || null,modified_on:worker.modified_on || null},
+              previews:previewDetails,
+              recentVersions:versionList.map(v=>({id:v.id,number:v.number,metadata:v.metadata,created_on:v.created_on,annotations:v.annotations})),
+            },null,2));
+          }
+          NODE
+
+      - name: Refresh both isolated branch Previews when requested
+        if: env.ADMIN_ACTION == 'refresh_previews'
+        run: |
+          set -euo pipefail
+          (cd push && npx wrangler preview --name integration-push-cap-receiver --json > ../push-preview-result.json)
+          (cd cap && npx wrangler preview --name integration-cap-worker-decoupled --worker-name climago-smn --json > ../cap-preview-result.json)
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          function read(path,label) {
+            const x=JSON.parse(fs.readFileSync(path,'utf8'));
+            const preview=x?.preview?.urls?.[0];
+            const deployment=x?.deployment?.urls?.[0];
+            if (!preview || !preview.startsWith('https://')) throw new Error(label+' Preview URL ausente.');
+            console.log(label+'_PREVIEW_URL='+preview);
+            console.log(label+'_DEPLOYMENT_URL='+(deployment || 'missing'));
+            return preview;
+          }
+          const push=read('push-preview-result.json','PUSH');
+          const cap=read('cap-preview-result.json','CAP');
+          fs.appendFileSync(process.env.GITHUB_ENV,'CLIMAGO_PUSH_PREVIEW_URL='+push+'\n');
+          fs.appendFileSync(process.env.GITHUB_ENV,'CLIMAGO_CAP_PREVIEW_URL='+cap+'\n');
+          NODE
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Verify receiver route and authenticated CAP to Push synthetic probe
+        if: env.ADMIN_ACTION == 'refresh_previews'
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const pushUrl=process.env.CLIMAGO_PUSH_PREVIEW_URL+'/internal/cap-alerts';
+          const r=await fetch(pushUrl,{method:'GET',headers:{Accept:'application/json'},signal:AbortSignal.timeout(20000)});
+          const body=await r.text();
+          console.log('PUSH_RECEIVER_ROUTE='+JSON.stringify({httpStatus:r.status,body:body.slice(0,500)}));
+          if(r.status!==405) throw new Error('La ruta receptora no está registrada en Push Preview (se esperaba 405 para GET y no 404).');
+          const capUrl=process.env.CLIMAGO_CAP_PREVIEW_URL+'/internal/preview-connection-probe';
+          const c=await fetch(capUrl,{method:'POST',headers:{Accept:'application/json'},signal:AbortSignal.timeout(30000)});
+          const result=await c.json().catch(()=>null);
+          console.log('CAP_TO_PUSH_PROBE='+JSON.stringify({httpStatus:c.status,result},null,2));
+          if(!c.ok||result?.ok!==true||!['processed','duplicate'].includes(result?.receiver?.status)||result?.pushNotificationSent!==false) {
+            throw new Error('La prueba sintética autenticada CAP→Push no fue satisfactoria.');
+          }
+          NODE
