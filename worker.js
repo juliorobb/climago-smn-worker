@@ -726,11 +726,14 @@ async function runPreviewConnectionProbe(env) {
     }),
     signal: AbortSignal.timeout(15000),
   });
-  const result = await response.json().catch(() => null);
+  const responseText = await response.text();
+  let result = null;
+  try { result = JSON.parse(responseText); } catch {}
   return json({
     ok: response.ok,
     httpStatus: response.status,
     receiver: result,
+    receiverBody: result ? undefined : responseText.slice(0, 1000),
     probe: 'synthetic-cancel-without-references',
     pushNotificationSent: false,
   }, response.ok ? 200 : 502, { 'Cache-Control': 'no-store' });
