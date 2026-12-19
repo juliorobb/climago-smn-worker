@@ -24,7 +24,7 @@ id = "35f76904acef44939272005cd8ad67d2"
 
 [previews.vars]
 APP_ENV = "preview"
-PUSH_WORKER_URL = "https://305b29ee-push-notifications-infra-climago-smn.juliorobbles01.workers.dev"
+PUSH_WORKER_URL = "https://integration-push-cap-recei-push-notifications-infra-climago-smn.juliorobbles01.workers.dev"
 VAPID_SUBJECT = "mailto:soporte@climago.app"
 VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
 
