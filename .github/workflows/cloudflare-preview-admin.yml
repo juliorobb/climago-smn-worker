@@ -6,6 +6,7 @@ on:
       - integration/cap-worker-decoupled
     paths:
       - ".github/workflows/cloudflare-preview-admin.yml"
+      - "wrangler.toml"
   workflow_dispatch:
     inputs:
       action:
