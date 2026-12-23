@@ -46,11 +46,11 @@ jobs:
           import { readFileSync } from 'node:fs';
           const config = readFileSync('wrangler.integration.toml', 'utf8');
           const checks = [
-            /^name\\s*=\\s*"climago-push-cap-integration"\\s*$/m,
-            /^workers_dev\\s*=\\s*true\\s*$/m,
-            !/^\\s*\\[triggers\\]/m.test(config),
-            !/^\\s*\\[\\[kv_namespaces\\]\\]/m.test(config),
-            !/^\\s*\\[env\\./m.test(config),
+            /^name\s*=\s*"climago-push-cap-integration"\s*$/m,
+            /^workers_dev\s*=\s*true\s*$/m,
+            !/^\s*\\[triggers\\]/m.test(config),
+            !/^\s*\\[\\[kv_namespaces\\]\\]/m.test(config),
+            !/^\s*\\[env\\./m.test(config),
           ];
           if (checks.some(check => !check)) {
             throw new Error('La configuración no coincide con el destino aislado esperado.');
