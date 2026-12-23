@@ -1,4 +1,4 @@
-name: Deploy ClimaGo Push Worker Preview (manual)
+name: Deploy ClimaGo Push Integration Worker
 
 on:
   push:
@@ -8,27 +8,21 @@ on:
       - "**"
       - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
-    inputs:
-      confirm_preview:
-        description: "Confirmo publicar una Preview aislada, sin desplegar producción"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: climago-push-worker-preview
+  group: climago-push-integration-worker
   cancel-in-progress: false
 
 jobs:
-  preview:
-    if: github.ref == 'refs/heads/integration/push-cap-receiver' && (github.event_name == 'push' || inputs.confirm_preview == true)
+  deploy-integration:
+    if: github.ref == 'refs/heads/integration/push-cap-receiver'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout Push receiver integration branch
+      - name: Checkout Push integration branch
         uses: actions/checkout@v4
         with:
           ref: integration/push-cap-receiver
@@ -39,21 +33,30 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Validate Worker and regression tests
         run: npm run check
 
-      - name: Deploy isolated Cloudflare Preview (never production)
-        run: |
-          set -euo pipefail
-          npx wrangler preview --name integration-push-cap-receiver --json > preview-result.json
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          const result = JSON.parse(fs.readFileSync('preview-result.json', 'utf8'));
-          console.log('PUSH_PREVIEW_URL=' + (result?.preview?.urls?.[0] || 'missing'));
-          console.log('PUSH_DEPLOYMENT_URL=' + (result?.deployment?.urls?.[0] || 'missing'));
-          NODE
+      - name: Deploy independent integration Worker (not production)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx wrangler deploy --config wrangler.integration.toml
+          HEALTH_URL="https://climago-push-cap-integration.juliorobbles01.workers.dev?resource=health"
+          node --input-type=module <<'NODE'
+          const url = 'https://climago-push-cap-integration.juliorobbles01.workers.dev?resource=health';
+          const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+          const body = await response.json().catch(() => null);
+          console.log('INTEGRATION_PUSH_HEALTH=' + JSON.stringify({
+            httpStatus: response.status,
+            ok: body?.ok === true,
+            pushStorageConfigured: body?.pushStorageConfigured === true,
+            pushKeysConfigured: body?.pushKeysConfigured === true
+          }));
+          if (!response.ok || body?.ok !== true) {
+            throw new Error('El Worker independiente no respondió correctamente.');
+          }
+          NODE
