@@ -1,0 +1,12 @@
+name = "climago-push-cap-integration"
+main = "worker.js"
+compatibility_date = "2026-11-02"
+workers_dev = true
+
+# Worker independiente de integración. Sin Cron y sin KV productivo.
+# El binding ALERTS_KV se agregará desde Cloudflare a un namespace exclusivo.
+
+[vars]
+APP_ORIGIN = "https://4a9d759f.climago.pages.dev"
+VAPID_SUBJECT = "mailto:soporte@climago.app"
+VAPID_SERVER_PUBLIC_KEY = "BHzKD_mHLJEHCfF6vFX2LDcfkS4h1nQ7sMqIr9EPpKCKRzd04EYaPjexVZXAjyzviqacbSDjjAuToxM0gD_dZws"
