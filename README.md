@@ -93,3 +93,27 @@ La integración de la PWA para pedir permiso, ejecutar `PushManager.subscribe()`
 ### Restricciones permanentes
 
 No modificar `main`; no fusionar PR #22; no desplegar en Producción; no regenerar ni reemplazar VAPID; no renovar/eliminar suscripciones; no cambiar tokens o secretos; no exponer credenciales. Cualquier cambio sensible requiere presentar evidencia, propuesta, recursos afectados, riesgos y alternativas, y esperar autorización expresa.
+
+
+### Validación documental y diagnóstico de solo lectura — 2026-12-24 (ampliación)
+
+**Validación del registro:** el README recuperado desde `integration/cap-worker-decoupled` corresponde al blob SHA `acd05cba75a1f78c862f847ac71d1b305fdf96b6`. Conserva las seis etapas numeradas y en el orden establecido; incluye restricciones de seguridad/autorización y un registro acumulativo de comprobado, pendiente, bloqueos, estado y próxima acción. La descripción de objetivos de cada etapa es resumida y no contiene criterios de cierre explícitos y completos para las seis etapas. Por ello, el registro es la referencia obligatoria de continuidad, pero su validación respecto de los criterios de cierre queda parcial. No crear documentos paralelos.
+
+**Nueva evidencia de código (no equivale a configuración desplegada):**
+- `juliorobb/climago-smn-worker/worker.js`, rama `main`, blob `0146e14536a0b8fc6d8aa5642178d5ea345fb067`: `push-test` devuelve 403 cuando `isAllowedAppOrigin(Origin, env)` falla, con JSON `Origen no autorizado.`; el 403 del proveedor Push se convierte en 502. La ruta consulta claves VAPID y suscripción desde `ALERTS_KV`.
+- `integration/push-cap-receiver/worker.js`, blob `86be490c1402969ec0f48cc7059a2cd78cb174dd`: mismo control de origen en `push-test`; endpoint CAP→Push exige `PREVIEW_INGEST_TOKEN` y KV.
+- `push-notifications-infra/worker.js`, blob `5e5af5a2eb32f5d33853d9595e8d01e1c93bb70b`: el endpoint de ingesta usa `INGEST_TOKEN`, no `PREVIEW_INGEST_TOKEN`. Esto confirma contratos divergentes en código de ramas distintas; no confirma qué versión está desplegada.
+- `integration/push-cap-receiver/wrangler.integration.toml`, blob `1edc90a01d7c8314799e3a600a02b4b82e1916c0`: declara un `APP_ORIGIN` de Preview y la clave pública VAPID versionada ya registrada. La clave versionada no certifica el valor efectivo del Worker.
+- `juliorobb/Climago`, rama `fix/vapid-key-rotation-2026-12-17`, `app.js`, blob `8104fc2e226bcc4fb4d9a7f1a3b5ca279aa59a74`: `PUSH_WORKER_URL` apunta a `https://push-notifications-infra-climago-smn.juliorobbles01.workers.dev`, es decir, al receptor principal. La ruta `push-test` llama ese mismo destino. Esta es evidencia directa de que esa rama de aplicación no aísla Preview de Producción. No extrapolar este hallazgo a otros commits/ramas no inspeccionados.
+- En esa misma rama, el cliente compara `subscription.options.applicationServerKey` con la clave obtenida por `push-public-key`, pero no se ha leído la suscripción existente del Android ni su clave binaria.
+
+**Conclusiones y límites:**
+- Hipótesis principal para HTTP 403: rechazo del `Origin` por el Worker receptor, ya que el código de `push-test` genera directamente ese estado; si el servicio Push externo responde 403, el Worker devuelve 502. No está identificado definitivamente el componente de la petición real porque no se obtuvo cuerpo/registro de esa solicitud ni se confirmó el deployment que la atendió.
+- No se pudo consultar el estado efectivo de Cloudflare desde las herramientas disponibles en esta sesión. Por tanto siguen sin verificar: clave pública/privada desplegadas, presencia booleana y correspondencia de secretos CAP/Push, binding KV efectivo, deployment/version ID y allowlist real.
+- No se pudo consultar la suscripción instalada en Android; no comparar ni declarar coincidencia de claves. No realizar renovación.
+- Una consulta directa al endpoint público `push-public-key` no pudo completarse desde el canal de consulta disponible; no inferir valor desplegado a partir del TOML.
+- No se hicieron llamadas POST, envíos Push, cambios de secretos/KV, cambios de suscripciones ni despliegues.
+
+**Estado acumulativo:** se mantiene el estado anterior: etapa 1 actual; etapas 1, 2, 3 y 5 en ejecución; etapas 4 y 6 pendientes de cierre; ninguna etapa certificada integralmente. Bloqueos externos: acceso de lectura a Cloudflare y evidencia del HTTP 403 real; acceso local del usuario al objeto PushSubscription Android.
+
+**Próxima acción verificable:** obtener en Cloudflare, solo lectura, el nombre y deployment activo del Worker que recibe la URL anterior, `APP_ORIGIN`, clave pública VAPID efectiva (sin privada), presencia booleana de las variables/secretos CAP y Push, y binding KV. Luego comparar la clave pública con `subscription.options.applicationServerKey` desde el navegador Android sin modificar la suscripción. Para cerrar el 403, recuperar status, cuerpo JSON y Origin de la petición fallida desde DevTools/registro.
